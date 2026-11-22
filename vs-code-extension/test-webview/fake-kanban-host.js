@@ -1,0 +1,140 @@
+/*
+ * A stand-in for KanbanEditorPanel (src/KanbanEditorPanel.ts), the extension side of the kanban
+ * webview. It keeps one board in memory, answers the webview's messages the way the panel does,
+ * and sends the new state back after each change, as the panel does when its store changes.
+ * Where the panel asks VS Code for input (a lane name, a confirmation), this host uses fixed
+ * answers so no dialog opens.
+ *
+ * Every message the webview sends is kept in window.__sent for tests to read.
+ * window.__host.state is the board; window.__host.setState(s) replaces it and sends it.
+ */
+(function () {
+    const PROTECTED = ['todo', 'done'];
+    const now = () => new Date().toISOString();
+    let counter = 0;
+
+    function sampleBoard() {
+        const t = '2026-01-05T10:00:00.000Z';
+        const card = (id, title, lane, order, extra) => ({ id, title, lane, created: t, updated: t, slug: id, sortOrder: order, ...extra });
+        return {
+            boardSlug: 'sample-board',
+            assetBaseUri: '',
+            config: { name: 'Sample Board', lanes: ['todo', 'doing', 'review', 'done'], users: ['Alex Sample', 'Sam Example'], labels: ['design', 'bug', 'docs'] },
+            cards: [
+                card('card-1', 'Write the onboarding guide', 'todo', 1, { priority: 'p2', labels: ['docs'], assignee: 'Alex Sample' }),
+                card('card-2', 'Fix the sidebar overflow', 'todo', 2, { priority: 'p1', labels: ['bug'], dueDate: '2026-02-01' }),
+                card('card-3', 'Review the colour tokens', 'doing', 1, { labels: ['design'], description: 'Compare light and dark themes.' }),
+                card('card-4', 'Ship release notes', 'done', 1, { waiting: true }),
+            ],
+        };
+    }
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('theme') === 'light') document.documentElement.classList.add('vscode-light');
+    const host = {
+        state: params.get('board') === 'none' ? { ...sampleBoard(), boardSlug: '' } : sampleBoard(),
+        send() {
+            window.postMessage({ type: 'stateUpdate', state: JSON.parse(JSON.stringify(this.state)) }, '*');
+        },
+        setState(next) {
+            this.state = next;
+            this.send();
+        },
+        card(id) {
+            return this.state.cards.find((c) => c.id === id);
+        },
+        endOfLane(lane) {
+            const orders = this.state.cards.filter((c) => c.lane === lane).map((c) => c.sortOrder ?? Date.parse(c.created));
+            return orders.length ? Math.max(...orders) + 1 : 1;
+        },
+        handle(m) {
+            const s = this.state;
+            switch (m.type) {
+                case 'ready':
+                    return this.send();
+                case 'createCard': {
+                    const title = (m.title ?? '').trim();
+                    if (!title) return;
+                    const lane = m.lane || s.config.lanes[0] || 'todo';
+                    counter += 1;
+                    s.cards.push({
+                        id: `new-${counter}`, slug: `new-${counter}`, title, lane, created: now(), updated: now(),
+                        sortOrder: this.endOfLane(lane), priority: m.priority, assignee: m.assignee, labels: m.labels,
+                        dueDate: m.dueDate, description: (m.description ?? '').trim(), waiting: m.waiting ? true : undefined,
+                    });
+                    return this.send();
+                }
+                case 'moveCard': {
+                    const c = this.card(m.cardId);
+                    if (!c) return;
+                    if (typeof m.sortOrder === 'number') c.sortOrder = m.sortOrder;
+                    c.lane = m.lane;
+                    return this.send();
+                }
+                case 'deleteCard':
+                    s.cards = s.cards.filter((c) => c.id !== m.cardId);
+                    return this.send();
+                case 'archiveCard': {
+                    const c = this.card(m.cardId);
+                    if (c) c.lane = 'archive';
+                    return this.send();
+                }
+                case 'updateCardMeta': {
+                    const c = this.card(m.cardId);
+                    if (!c) return;
+                    Object.assign(c, { priority: m.priority, assignee: m.assignee, labels: m.labels, dueDate: m.dueDate, waiting: m.waiting ? true : undefined });
+                    if (typeof m.description === 'string') c.description = m.description.trim();
+                    if (m.lane) c.lane = m.lane;
+                    return this.send();
+                }
+                case 'addLane': {
+                    counter += 1;
+                    s.config.lanes.push(`lane-${counter}`);
+                    return this.send();
+                }
+                case 'removeLane':
+                    if (PROTECTED.includes(m.laneId)) return;
+                    s.cards = s.cards.filter((c) => c.lane !== m.laneId);
+                    s.config.lanes = s.config.lanes.filter((l) => l !== m.laneId);
+                    return this.send();
+                case 'renameLane': {
+                    if (PROTECTED.includes(m.laneId) || !s.config.lanes.includes(m.laneId)) return;
+                    counter += 1;
+                    const renamed = `${m.laneId}-${counter}`;
+                    s.config.lanes = s.config.lanes.map((l) => (l === m.laneId ? renamed : l));
+                    s.cards.forEach((c) => { if (c.lane === m.laneId) c.lane = renamed; });
+                    return this.send();
+                }
+                case 'moveLane': {
+                    const from = s.config.lanes.indexOf(m.sourceLaneId);
+                    const to = s.config.lanes.indexOf(m.targetLaneId);
+                    if (from === -1 || to === -1 || from === to) return;
+                    const [moved] = s.config.lanes.splice(from, 1);
+                    s.config.lanes.splice(to, 0, moved);
+                    return this.send();
+                }
+                case 'addUser':
+                    if (m.name && !s.config.users.includes(m.name)) s.config.users.push(m.name);
+                    return this.send();
+                case 'addLabel':
+                    if (m.name && !s.config.labels.includes(m.name)) s.config.labels.push(m.name);
+                    return this.send();
+                default:
+                    // selectBoard, openCardFile, addAsset, openAsset, removeAsset: VS Code UI, nothing to do here
+                    return;
+            }
+        },
+    };
+
+    window.__sent = [];
+    window.__host = host;
+    window.acquireVsCodeApi = () => ({
+        postMessage(m) {
+            window.__sent.push(JSON.parse(JSON.stringify(m)));
+            // The panel answers asynchronously, as VS Code delivers messages
+            setTimeout(() => host.handle(m), 0);
+        },
+        getState() { return undefined; },
+        setState() {},
+    });
+})();

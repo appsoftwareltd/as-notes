@@ -25,3 +25,7 @@ test-results.txt
 
 CONTEXT.md
 /docs/adr/
+# Playwright and Bombadil output
+playwright-report*/
+test-results*/
+reports/

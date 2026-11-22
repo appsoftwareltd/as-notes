@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- The calendar sidebar webview outside VS Code, with fake-panel-hosts.js in place of its provider. ?theme=light -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self';">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="./vscode-theme.css">
+    <link rel="stylesheet" href="../dist/webview/calendar.css">
+    <!-- No favicon request: VS Code webviews never make one -->
+    <link rel="icon" href="data:,">
+    <title>calendar</title>
+</head>
+<body>
+    <div id="app"></div>
+    <script src="./view-calendar.js"></script>
+    <script src="./fake-panel-hosts.js"></script>
+    <script src="../dist/webview/calendar.js"></script>
+</body>
+</html>

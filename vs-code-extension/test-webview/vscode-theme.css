@@ -1,0 +1,67 @@
+/*
+ * The VS Code theme variables the webviews read, with Dark Modern's values, so the harness
+ * draws the webviews as VS Code does. `?theme=light` on a harness page switches to Light Modern.
+ */
+:root {
+    --vscode-font-family: system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif;
+    --vscode-font-size: 13px;
+    --vscode-foreground: #cccccc;
+    --vscode-descriptionForeground: #9d9d9d;
+    --vscode-errorForeground: #f85149;
+    --vscode-focusBorder: #0078d4;
+    --vscode-editor-background: #1f1f1f;
+    --vscode-sideBar-background: #181818;
+    --vscode-editorGroupHeader-tabsBackground: #181818;
+    --vscode-editorWidget-background: #202020;
+    --vscode-widget-border: #313131;
+    --vscode-badge-background: #616161;
+    --vscode-badge-foreground: #f8f8f8;
+    --vscode-button-background: #0078d4;
+    --vscode-button-foreground: #ffffff;
+    --vscode-button-hoverBackground: #026ec1;
+    --vscode-button-secondaryBackground: #313131;
+    --vscode-button-secondaryForeground: #cccccc;
+    --vscode-button-secondaryHoverBackground: #3c3c3c;
+    --vscode-dropdown-background: #313131;
+    --vscode-dropdown-border: #3c3c3c;
+    --vscode-dropdown-foreground: #cccccc;
+    --vscode-input-background: #313131;
+    --vscode-input-border: #3c3c3c;
+    --vscode-input-foreground: #cccccc;
+    --vscode-inputValidation-errorBorder: #be1100;
+    --vscode-inputValidation-errorForeground: #f85149;
+    --vscode-list-activeSelectionBackground: #04395e;
+    --vscode-list-activeSelectionForeground: #ffffff;
+    --vscode-list-hoverBackground: #2a2d2e;
+    --vscode-editorSuggestWidget-background: #202020;
+    --vscode-editorSuggestWidget-border: #454545;
+    --vscode-editorSuggestWidget-foreground: #cccccc;
+    --vscode-editorSuggestWidget-selectedBackground: #04395e;
+    --vscode-editorSuggestWidget-selectedForeground: #ffffff;
+    --vscode-textLink-foreground: #4daafc;
+    --vscode-textLink-activeForeground: #4daafc;
+}
+:root.vscode-light {
+    --vscode-foreground: #3b3b3b;
+    --vscode-descriptionForeground: #3b3b3b;
+    --vscode-editor-background: #ffffff;
+    --vscode-sideBar-background: #f8f8f8;
+    --vscode-editorGroupHeader-tabsBackground: #f8f8f8;
+    --vscode-editorWidget-background: #f8f8f8;
+    --vscode-widget-border: #e5e5e5;
+    --vscode-button-secondaryBackground: #e5e5e5;
+    --vscode-button-secondaryForeground: #3b3b3b;
+    --vscode-button-secondaryHoverBackground: #cccccc;
+    --vscode-dropdown-background: #ffffff;
+    --vscode-dropdown-border: #cecece;
+    --vscode-dropdown-foreground: #3b3b3b;
+    --vscode-input-background: #ffffff;
+    --vscode-input-border: #cecece;
+    --vscode-input-foreground: #3b3b3b;
+    --vscode-list-hoverBackground: #f2f2f2;
+    --vscode-editorSuggestWidget-background: #f8f8f8;
+    --vscode-editorSuggestWidget-foreground: #3b3b3b;
+    --vscode-textLink-foreground: #005fb8;
+    --vscode-textLink-activeForeground: #005fb8;
+}
+body { margin: 0; background: var(--vscode-editor-background); color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
