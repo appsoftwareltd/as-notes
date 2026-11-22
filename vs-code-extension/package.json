@@ -860,7 +860,8 @@
         "test:watch": "vitest",
         "lint": "tsc --noEmit",
         "test:e2e": "playwright test",
-        "test:e2e:firefox": "E2E_BROWSER=firefox playwright test"
+        "test:e2e:firefox": "E2E_BROWSER=firefox playwright test",
+        "verify:ui": "node scripts/ui-properties.mjs"
     },
     "devDependencies": {
         "@antithesishq/bombadil": "0.7.10",

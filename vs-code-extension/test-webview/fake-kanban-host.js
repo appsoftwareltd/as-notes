@@ -47,6 +47,13 @@
             const orders = this.state.cards.filter((c) => c.lane === lane).map((c) => c.sortOrder ?? Date.parse(c.created));
             return orders.length ? Math.max(...orders) + 1 : 1;
         },
+        /** A card file changed outside the webview (another window, a sync, an agent): a new card appears. */
+        externalChange() {
+            counter += 1;
+            const lane = this.state.config.lanes[counter % Math.max(1, this.state.config.lanes.length)] || 'todo';
+            this.state.cards.push({ id: `ext-${counter}`, slug: `ext-${counter}`, title: `Added elsewhere ${counter}`, lane, created: now(), updated: now(), sortOrder: this.endOfLane(lane) });
+            this.send();
+        },
         handle(m) {
             const s = this.state;
             switch (m.type) {
