@@ -868,6 +868,7 @@
         "@types/vscode": "^1.85.0",
         "as-notes-common": "file:../common",
         "esbuild": "^0.24.0",
+        "fast-check": "^4.11.0",
         "markdown-it": "^14.1.1",
         "postcss": "^8.5.8",
         "tailwindcss": "^4.2.1",
