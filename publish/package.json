@@ -34,8 +34,8 @@
         "url": "https://github.com/appsoftwareltd/as-notes.git",
         "directory": "publish"
     },
-    "dependencies": {},
     "devDependencies": {
+        "@types/markdown-it": "^14.2.0",
         "@types/node": "^20.11.0",
         "as-notes-common": "file:../common",
         "esbuild": "^0.24.0",

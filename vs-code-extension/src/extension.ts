@@ -1314,7 +1314,7 @@ async function enterFullMode(
     } else {
         // Run stale scan on activation to catch external changes
         logService.info('extension', 'enterFullMode: running stale scan');
-        const summary = await indexScanner.staleScan();
+        const summary = await indexScanner!.staleScan();
         if (summary.newFiles > 0 || summary.staleFiles > 0 || summary.deletedFiles > 0) {
             indexService.saveToFile();
             logService.info(
@@ -1349,7 +1349,7 @@ async function enterFullMode(
 
     // Rename tracker — backed by index for pre-edit state comparison
     const renameTracker = new WikilinkRenameTracker(
-        wikilinkService, fileService, indexService, indexScanner, nrUri, logService,
+        wikilinkService, fileService, indexService, indexScanner!, nrUri, logService,
     );
     fullModeDisposables.push(renameTracker);
     fullModeDisposables.push(

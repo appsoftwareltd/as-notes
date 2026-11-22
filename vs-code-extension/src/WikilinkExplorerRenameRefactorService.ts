@@ -21,7 +21,7 @@ interface ExplorerRenameFile {
 }
 
 interface ExplorerRenameRefactorDeps {
-    files: ExplorerRenameFile[];
+    files: readonly ExplorerRenameFile[];
     renameTrackerIsRenaming: boolean;
     wikilinkService: WikilinkService;
     indexService: Pick<IndexService, 'findPagesByFilename' | 'removePage' | 'findPagesLinkingToPageNames' | 'indexFileContent' | 'getAllPages'>;
