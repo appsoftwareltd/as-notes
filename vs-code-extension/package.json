@@ -861,7 +861,8 @@
         "lint": "tsc --noEmit",
         "test:e2e": "playwright test",
         "test:e2e:firefox": "E2E_BROWSER=firefox playwright test",
-        "verify:ui": "node scripts/ui-properties.mjs"
+        "verify:ui": "node scripts/ui-properties.mjs",
+        "test:vscode": "node test-vscode/run.mjs"
     },
     "devDependencies": {
         "@antithesishq/bombadil": "0.7.10",
@@ -871,6 +872,7 @@
         "@types/sql.js": "^1.4.9",
         "@types/unist": "^3.0.3",
         "@types/vscode": "^1.85.0",
+        "@vscode/test-electron": "3.1.0",
         "as-notes-common": "file:../common",
         "esbuild": "^0.24.0",
         "fast-check": "^4.11.0",

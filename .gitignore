@@ -30,3 +30,6 @@ playwright-report*/
 test-results*/
 reports/
 publish/test-site/out/
+
+# VS Code downloaded by the smoke tests (vs-code-extension/test-vscode)
+.vscode-test/

@@ -7,3 +7,11 @@ tsconfig.json
 vitest.config.ts
 build.mjs
 package-lock.json
+test-e2e/**
+test-webview/**
+test-vscode/**
+scripts/**
+reports/**
+playwright-report*/**
+test-results*/**
+playwright.config.ts
