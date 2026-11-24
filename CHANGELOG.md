@@ -16,6 +16,9 @@ All notable changes to AS Notes will be documented here.
 - Fix: The Backlinks panel no longer treats file names as code, folds the group you click, and shows its icons.
 - Fix: The Search view no longer opens its list by itself after a save.
 - Fix: Template placeholders such as `{{constructor}}` are left as they are.
+- Fix: Deleting a kanban card asks first. What you typed in a card, and an open question, stay when the board changes elsewhere.
+- Publishing: Text such as `$&` or `{{toc}}` in a page is published as written, and a blog post shows its title once.
+- Security: Mermaid, KaTeX and the XML library of the password safe are updated.
 - Publishing: Pages whose names differ only in characters dropped from the URL are published to files of their own, and names with no letters a to z or digits get a file name.
 
 ## [2.6.1] - 2026-07-10
