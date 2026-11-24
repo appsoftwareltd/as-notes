@@ -25,10 +25,10 @@ const BULLET_INDENT = /^(\s*)- /;
 const LEADING_WHITESPACE = /^(\s*)/;
 
 /** Matches a done todo: optional indent, `- [x]` or `- [X]`, then content. */
-const DONE_TODO = /^(\s*)- \[(?:x|X)\] ?(.*)/;
+const DONE_TODO = /^(\s*)- \[(?:x|X)\](?: |$)(.*)/;
 
 /** Matches an unchecked todo: optional indent, `- [ ]`, then content. */
-const UNCHECKED_TODO = /^(\s*)- \[ \] ?(.*)/;
+const UNCHECKED_TODO = /^(\s*)- \[ \](?: |$)(.*)/;
 
 /** Matches a plain bullet (no checkbox): optional indent, `- `, then content. */
 const PLAIN_BULLET = /^(\s*)- (.*)/;

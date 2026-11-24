@@ -86,7 +86,7 @@ describe('indexing', () => {
                 await index.initInMemory();
                 index.indexFileContent('Page.md', 'Page.md', text, 1);
                 const tasks = index.getTasksForPage(index.getPageByPath('Page.md')!.id);
-                const expected = text.split(/\r?\n/).map((l, i) => ({ i, m: /^\s*[-*]\s+\[([ xX])\]/.exec(l) })).filter((x) => x.m).map((x) => [x.i, x.m![1] !== ' ']);
+                const expected = text.split(/\r?\n/).map((l, i) => ({ i, m: /^\s*[-*]\s+\[([ xX])\](?=\s|$)/.exec(l) })).filter((x) => x.m).map((x) => [x.i, x.m![1] !== ' ']);
                 expect(tasks.map((t) => [t.line, Boolean(t.done)])).toEqual(expected);
                 index.close();
             }),

@@ -1363,10 +1363,10 @@ export class IndexService {
     // ── Tasks ──────────────────────────────────────────────────────────────
 
     /** Matches an unchecked todo: optional indent, `-` or `*`, `[ ]`, then content. */
-    private static readonly TASK_UNCHECKED = /^(\s*)([-*])\s+\[ \]\s?(.*)/;
+    private static readonly TASK_UNCHECKED = /^(\s*)([-*])\s+\[ \](?:\s|$)(.*)/;
 
     /** Matches a done todo: optional indent, `-` or `*`, `[x]` or `[X]`, then content. */
-    private static readonly TASK_DONE = /^(\s*)([-*])\s+\[(?:x|X)\]\s?(.*)/;
+    private static readonly TASK_DONE = /^(\s*)([-*])\s+\[(?:x|X)\](?:\s|$)(.*)/;
 
     /**
      * Parse structured metadata tags from task text.

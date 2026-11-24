@@ -14,10 +14,10 @@
 // ── Patterns ───────────────────────────────────────────────────────────────
 
 /** Matches a done todo: optional indent, `-` or `*`, `[x]` or `[X]`, then content. */
-const DONE_TODO = /^(\s*)([-*])\s+\[(?:x|X)\]\s?(.*)/;
+const DONE_TODO = /^(\s*)([-*])\s+\[(?:x|X)\](?:\s|$)(.*)/;
 
 /** Matches an unchecked todo: optional indent, `-` or `*`, `[ ]`, then content. */
-const UNCHECKED_TODO = /^(\s*)([-*])\s+\[ \]\s?(.*)/;
+const UNCHECKED_TODO = /^(\s*)([-*])\s+\[ \](?:\s|$)(.*)/;
 
 /** Matches a plain list item (bullet only, no checkbox): optional indent, `-` or `*`, then content. */
 const LIST_ITEM = /^(\s*)([-*])\s+(.*)/;
