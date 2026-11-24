@@ -1372,7 +1372,7 @@ export class IndexService {
      * Parse structured metadata tags from task text.
      * Strips `#P1`/`#P2`/`#P3` (priority), `#W` (waiting), `#D-YYYY-MM-DD` (due date).
      * All tags must appear at the start of the text (before any other content),
-     * separated by spaces. Returns cleaned text and parsed metadata.
+     * separated by spaces; a longer word that begins like a tag (`#Waiting`) is text. Returns cleaned text and parsed metadata.
      */
     static parseTaskMeta(text: string): { cleanText: string; priority: number | null; waiting: number; dueDate: string | null; completionDate: string | null } {
         let remaining = text.trimStart();
@@ -1381,13 +1381,13 @@ export class IndexService {
         let dueDate: string | null = null;
         let completionDate: string | null = null;
 
-        const tagRe = /^(#P([123])|#W|#D-(\d{4}-\d{2}-\d{2})|#C-(\d{4}-\d{2}-\d{2}))\s*/;
+        const tagRe = /^(#P([123])|#W|#D-(\d{4}-\d{2}-\d{2})|#C-(\d{4}-\d{2}-\d{2}))(?:\s+|$)/;
         let match: RegExpMatchArray | null;
         while ((match = remaining.match(tagRe)) !== null) {
             if (match[2]) {
                 // #P1, #P2, #P3
                 if (priority === null) { priority = parseInt(match[2], 10); }
-            } else if (match[0].startsWith('#W')) {
+            } else if (match[1] === '#W') {
                 waiting = 1;
             } else if (match[3]) {
                 // #D-YYYY-MM-DD

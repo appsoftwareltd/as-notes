@@ -145,9 +145,9 @@ export function applyTemplatePlaceholders(
         const trimmed = body.trim();
 
         // Check named placeholders
-        const resolver = NAMED_PLACEHOLDERS[trimmed];
-        if (resolver) {
-            return resolver(context);
+        // Own names only: `{{constructor}}` is not a placeholder
+        if (Object.hasOwn(NAMED_PLACEHOLDERS, trimmed)) {
+            return NAMED_PLACEHOLDERS[trimmed](context);
         }
 
         // Check if it's a custom date format string

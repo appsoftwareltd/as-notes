@@ -995,34 +995,19 @@ export function formatOutlinerPaste(
         restPrefix = `${indent}- `;
     }
 
-    // Text before and after cursor on the current line (content only, not bullet prefix)
-    const textBeforeCursor = lineText.slice(0, cursorCharacter);
-    const textAfterCursor = lineText.slice(cursorCharacter);
+    // The content on each side of the cursor. A cursor inside the bullet prefix is at its end:
+    // the prefix is rebuilt, so none of it is content.
+    const prefix = lineText.match(/^\s*- ?(?:\[[ xX]\](?: |$))?/)?.[0] ?? '';
+    const cursor = Math.max(cursorCharacter, prefix.length);
+    const contentBeforeCursor = lineText.slice(prefix.length, cursor);
+    const contentAfterCursor = lineText.slice(cursor);
 
-    // Strip the bullet prefix from textBeforeCursor to get just the user content
-    // We rebuild the line with the correct prefix + content
-    const prefixMatch = textBeforeCursor.match(/^(\s*- (?:\[[ xX]\] )?)/);
-    const existingPrefix = prefixMatch?.[0] ?? '';
-    const contentBeforeCursor = textBeforeCursor.slice(existingPrefix.length);
-
-    // Strip the existing bullet prefix from textAfterCursor if cursor was before content
-    // textAfterCursor is raw from cursorCharacter onwards — no stripping needed
-
-    // Build result lines
-    const resultLines: string[] = [];
-
-    // First pasted line merges with content before cursor
-    resultLines.push(firstPrefix + contentBeforeCursor + trimmedLines[0]);
-
-    // Middle lines get their own bullets
-    for (let i = 1; i < trimmedLines.length - 1; i++) {
-        resultLines.push(restPrefix + trimmedLines[i]);
-    }
-
-    // Last pasted line gets text after cursor appended
-    if (trimmedLines.length > 1) {
-        resultLines.push(restPrefix + trimmedLines[trimmedLines.length - 1] + textAfterCursor);
-    }
+    // The first pasted line joins the content before the cursor, the last one the content after
+    // it, which are the same line when only one has text
+    const contents = [...trimmedLines];
+    contents[0] = contentBeforeCursor + contents[0];
+    contents[contents.length - 1] += contentAfterCursor;
+    const resultLines = contents.map((content, i) => (i === 0 ? firstPrefix : restPrefix) + content);
 
     return {
         text: resultLines.join('\n'),
