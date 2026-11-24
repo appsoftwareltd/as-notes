@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type MarkdownIt as Markdown } from 'markdown-it';
 import { WikilinkService, wikilinkPlugin, FrontMatterService, type FrontMatterFields } from 'as-notes-common';
 import { FileResolver, type PageEntry } from './FileResolver.js';
 import { taskTagPlugin } from './TaskTagPlugin.js';
@@ -273,7 +273,7 @@ function extractExcerpt(markdown: string, maxLength = 200): string {
 
 /** Render a page name as wikilink-aware HTML. Names containing [[ ]] are
  *  rendered through markdown-it so nested wikilinks produce separate <a> tags. */
-function renderPageName(md: MarkdownIt, name: string, baseUrl: string): string {
+function renderPageName(md: Markdown, name: string, baseUrl: string): string {
     if (!name.includes('[[')) {
         return escapeHtml(name);
     }
@@ -290,7 +290,7 @@ function renderPageName(md: MarkdownIt, name: string, baseUrl: string): string {
     return html;
 }
 
-function buildNav(pages: PageEntry[], currentPage: string, baseUrl: string, md?: MarkdownIt): string {
+function buildNav(pages: PageEntry[], currentPage: string, baseUrl: string, md?: Markdown): string {
     const items = pages.map(p => {
         const isCurrent = p.name === currentPage ? ' class="nav-current"' : '';
         const rawName = p.name === 'index' ? 'Home' : (p.title || p.name);
@@ -651,7 +651,7 @@ function generateToc(html: string): string {
 }
 
 /** Auto-add heading IDs for TOC linking. */
-function addHeadingIds(md: MarkdownIt): void {
+function addHeadingIds(md: Markdown): void {
     const originalHeadingOpen = md.renderer.rules.heading_open;
     md.renderer.rules.heading_open = function (tokens, idx, options, env, self) {
         const token = tokens[idx];
@@ -746,14 +746,14 @@ function getImageWidth(filePath: string): number | undefined {
 }
 
 /** Retina markdown-it plugin: transforms {.retina} attribute on images. */
-function retinaPlugin(md: MarkdownIt, opts: { globalRetina: boolean; pageRetina: boolean; pageDir: string; inputDir: string }): void {
+function retinaPlugin(md: Markdown, opts: { globalRetina: boolean; pageRetina: boolean; pageDir: string; inputDir: string }): void {
     const defaultRender = md.renderer.rules.image || function (tokens, idx, options, _env, self) {
         return self.renderToken(tokens, idx, options);
     };
 
     md.renderer.rules.image = function (tokens, idx, options, env, self) {
         const token = tokens[idx];
-        const srcAttr = token.attrGet('src') || '';
+        const srcAttr = String(token.attrGet('src') ?? '');
         const altText = token.content || '';
 
         // Check if the alt text or surrounding content contains {.retina}
@@ -1297,7 +1297,7 @@ function main(): void {
 
         // Per-page stylesheets: add KaTeX CSS if math is present
         const pageStylesheets = hasMath
-            ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css']
+            ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
             : resolvedStylesheets;
 
         const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
@@ -1321,7 +1321,7 @@ function main(): void {
         if (hasMermaid) {
             const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
             const mermaidScript = `<script type="module">
-import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.5/dist/mermaid.esm.min.mjs';
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.esm.min.mjs';
 mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
 </script>`;
             html = html.replace('</body>', mermaidScript + '\n</body>');
@@ -1416,7 +1416,7 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
                 const hasMermaid = htmlBody.includes('<pre class="mermaid">');
                 const hasMath = htmlBody.includes('class="katex"');
                 const pageStylesheets = hasMath
-                    ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css']
+                    ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
                     : resolvedStylesheets;
 
                 const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
@@ -1436,7 +1436,7 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
 
                 if (hasMermaid) {
                     const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
-                    const mermaidScript = `<script type="module">\nimport mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.5/dist/mermaid.esm.min.mjs';\nmermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });\n</script>`;
+                    const mermaidScript = `<script type="module">\nimport mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.esm.min.mjs';\nmermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });\n</script>`;
                     html = html.replace('</body>', mermaidScript + '\n</body>');
                 }
 

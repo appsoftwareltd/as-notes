@@ -37,15 +37,14 @@
         "directory": "publish"
     },
     "devDependencies": {
-        "@playwright/test": "1.59.1",
-        "@types/markdown-it": "^14.2.0",
-        "@types/node": "^20.11.0",
+        "@playwright/test": "^1.65.1",
+        "@types/node": "^22.20.5",
         "as-notes-common": "file:../common",
-        "esbuild": "^0.24.0",
+        "esbuild": "^0.28.2",
         "fast-check": "^4.11.0",
-        "katex": "^0.16.11",
-        "markdown-it": "^14.1.1",
-        "typescript": "^5.7.0",
-        "vitest": "^3.0.0"
+        "katex": "0.19.1",
+        "markdown-it": "^15.0.3",
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.1"
     }
 }
