@@ -53,7 +53,7 @@
             location.search = next.toString(); // the provider sets the panel's HTML anew
         },
     };
-    const host = { 'safe-locked': locked, 'kanban-sidebar': sidebar, backlinks }[name];
+    const host = { 'safe-locked': locked, 'kanban-sidebar': sidebar, backlinks, mermaid: { handle() { } } }[name];
     window.__cspViolation = null;
     document.addEventListener('securitypolicyviolation', (e) => { if (!e.blockedURI.startsWith('data')) window.__cspViolation = `${e.violatedDirective} ${e.blockedURI}`; });
     window.__sent = [];

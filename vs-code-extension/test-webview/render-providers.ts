@@ -7,6 +7,7 @@ import { IndexService } from '../src/IndexService';
 import { KanbanSidebarProvider } from '../src/KanbanSidebarProvider';
 import { SafeEditorPanel } from '../src/SafeEditorPanel';
 import { SafeLockedViewProvider } from '../src/SafeLockedViewProvider';
+import { MermaidWebviewManager } from '../src/inline-editor/mermaid/webview-manager';
 import { settings, webview } from './vscode-stub';
 
 const none = () => ({ dispose() { } });
@@ -48,6 +49,8 @@ export async function render(name: string, query: URLSearchParams): Promise<stri
         new SafeLockedViewProvider(extensionUri, { getSafePath: () => undefined, getKeyFilePath: () => undefined } as never, () => true).resolveWebviewView(view());
     } else if (name === 'safe') {
         SafeEditorPanel.open(`entry-${Math.random()}`, { isUnlocked: false, onDidChangeState: none } as never, {} as never, {} as never, extensionUri);
+    } else if (name === 'mermaid') {
+        return new MermaidWebviewManager().getWebviewContent(webview as never, extensionUri);
     } else {
         return null;
     }

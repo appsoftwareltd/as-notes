@@ -3,14 +3,15 @@
  * browser harness (test-webview/kanban.html), whose fake host answers as KanbanEditorPanel
  * does. Bombadil clicks, types into the card dialog, presses keys, and drags cards and lanes.
  *
- * The rules: no uncaught exception or unhandled rejection; one question at a time; no
+ * The rules: no uncaught exception or unhandled rejection; one question at a time; a card is
+ * archived or deleted only from its question; no
  * text reads "undefined", "NaN", "Invalid Date" or "[object Object]"; and once the host has
  * answered, the board shows exactly the host's cards, each in its own lane.
  *
  * A Bombadil specification exports only rules and action generators, and runs in Bombadil's
  * own runtime, so it imports nothing from the extension.
  */
-import { always, eventually, now, weighted } from '@antithesishq/bombadil';
+import { always, eventually, next, now, weighted } from '@antithesishq/bombadil';
 import { actions, extract, registerCustomAction } from '@antithesishq/bombadil/browser';
 import { clicks, inputs, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions';
 
@@ -33,12 +34,23 @@ const dialogs = extract((state) => {
 
 /**
  * One question at a time: the "discard changes?" question only over the card dialog, and the
- * archive question never with the card dialog.
+ * archive-or-delete question never with the card dialog.
  */
 export const oneDialogAtATime = always(() => {
     const d = dialogs.current;
     return (!d.discard || d.card) && !(d.archive && (d.card || d.discard));
 });
+
+const removals = extract((state) => ((state.window as unknown as { __sent?: { type: string }[] }).__sent ?? []).filter((m) => m.type === 'deleteCard' || m.type === 'archiveCard').length);
+
+/** A card is archived or deleted only from its question. */
+export const removingAsksFirst = always(
+    now(() => {
+        const sent = removals.current;
+        const asked = dialogs.current.archive;
+        return next(() => asked || removals.current <= sent);
+    }),
+);
 
 /** Whether the board shows the host's cards, each in the lane the host has it in. */
 const boardMatchesHost = extract((state) => {

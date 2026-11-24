@@ -156,6 +156,18 @@ const safeLockedWebviewBuildOptions = {
     target: ['es2022'],
 };
 
+// Mermaid for the diagram view, from the installed package: one file, also for offline use
+/** @type {import('esbuild').BuildOptions} */
+const mermaidBuildOptions = {
+    entryPoints: ['mermaid'],
+    bundle: true,
+    outfile: 'dist/webview/mermaid.js',
+    format: 'esm',
+    platform: 'browser',
+    minify: true,
+    target: ['es2022'],
+};
+
 /** @type {import('esbuild').BuildOptions} */
 const convertBuildOptions = {
     entryPoints: ['../publish/src/convert.ts'],
@@ -244,6 +256,7 @@ async function buildCss() {
 
 if (isWatch) {
     await buildCss();
+    await esbuild.build(mermaidBuildOptions);
     console.log('CSS built.');
 
     // Re-build CSS when webview source files change
@@ -287,6 +300,7 @@ if (isWatch) {
     await esbuild.build(calendarWebviewBuildOptions);
     await esbuild.build(safeWebviewBuildOptions);
     await esbuild.build(safeLockedWebviewBuildOptions);
+    await esbuild.build(mermaidBuildOptions);
     await esbuild.build(convertBuildOptions);
     console.log('Build complete. WASM binary copied to dist/.');
 }

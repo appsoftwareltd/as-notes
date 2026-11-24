@@ -109,7 +109,7 @@ export class MermaidWebviewManager {
   getWebviewContent(webview: vscode.Webview, extensionUri: vscode.Uri): string {
     // Use local Mermaid bundle (no internet required)
     const mermaidScriptUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(extensionUri, 'media', 'mermaid', 'mermaid.esm.min.mjs')
+      vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'mermaid.js')
     );
 
     return `<!DOCTYPE html>
@@ -444,7 +444,7 @@ class MermaidWebviewViewProvider implements vscode.WebviewViewProvider {
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [
-        vscode.Uri.joinPath(extensionContext.extensionUri, 'media')
+        vscode.Uri.joinPath(extensionContext.extensionUri, 'dist', 'webview')
       ]
     };
 

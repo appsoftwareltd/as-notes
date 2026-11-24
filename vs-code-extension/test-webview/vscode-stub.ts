@@ -1,6 +1,7 @@
 /** The little of the VS Code API that the webview providers use to build their HTML, for render-providers.ts. */
 export class EventEmitter { event = () => ({ dispose() { } }); fire() { } dispose() { } }
 export class ThemeIcon { constructor(readonly id: string) { } }
+export const ColorThemeKind = { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 };
 export const ViewColumn = { One: 1, Active: -1, Beside: -2 };
 const uri = (path: string) => ({ fsPath: path, path, toString: () => path });
 export const Uri = { file: uri, parse: uri, joinPath: (base: { path: string }, ...rest: string[]) => uri([base.path, ...rest].join('/')) };

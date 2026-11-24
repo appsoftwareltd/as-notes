@@ -865,37 +865,42 @@
         "test:vscode": "node test-vscode/run.mjs"
     },
     "devDependencies": {
-        "@antithesishq/bombadil": "0.7.10",
-        "@playwright/test": "1.59.1",
+        "@antithesishq/bombadil": "^0.8.0",
+        "@playwright/test": "^1.65.1",
         "@tailwindcss/postcss": "^4.2.1",
-        "@types/node": "^20.11.0",
+        "@types/node": "^22.20.5",
         "@types/sql.js": "^1.4.9",
         "@types/unist": "^3.0.3",
         "@types/vscode": "^1.85.0",
         "@vscode/test-electron": "3.1.0",
         "as-notes-common": "file:../common",
-        "esbuild": "^0.24.0",
+        "esbuild": "^0.28.2",
         "fast-check": "^4.11.0",
         "markdown-it": "^14.1.1",
         "postcss": "^8.5.8",
         "tailwindcss": "^4.2.1",
-        "typescript": "^5.7.0",
-        "vitest": "^3.0.0"
+        "typescript": "^7.0.2",
+        "vitest": "^5.1.1"
     },
     "dependencies": {
         "@vscode/codicons": "^0.0.45",
         "cheerio": "1.2.0",
         "hash-wasm": "^4.12.0",
         "ignore": "^7.0.5",
-        "katex": "^0.16.11",
+        "katex": "0.19.1",
         "kdbxweb": "^2.1.1",
         "mathjax-full": "^3.2.2",
-        "mermaid": "10.9.5",
+        "mermaid": "10.9.8",
         "remark-gfm": "4.0.1",
         "remark-parse": "11.0.0",
         "sql.js": "^1.14.0",
         "unified": "11.0.5",
-        "unist-util-visit": "5.1.0",
+        "unist-util-visit": "5.2.0",
         "yaml": "^2.7.1"
+    },
+    "overrides": {
+        "kdbxweb": {
+            "@xmldom/xmldom": "0.8.15"
+        }
     }
 }
