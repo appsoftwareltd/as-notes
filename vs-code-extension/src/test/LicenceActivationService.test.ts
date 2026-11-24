@@ -26,7 +26,10 @@ vi.mock('vscode', () => ({
 const mockVerifyResult = vi.fn();
 
 vi.mock('../SignedLicenceService.js', () => ({
-    verifyLicenceKey: (...args: unknown[]) => mockVerifyResult(...args),
+    verifyLicenceKey: (key: string) => {
+        const result = mockVerifyResult(key);
+        return result?.valid ? { key, ...result } : result;
+    },
 }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────

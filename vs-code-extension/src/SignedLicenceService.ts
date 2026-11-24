@@ -14,7 +14,7 @@
  */
 
 import { verify, createPublicKey } from 'crypto';
-import { decode } from './CrockfordBase32.js';
+import { decode, encode } from './CrockfordBase32.js';
 
 // ── Product ID constants ───────────────────────────────────────────────────
 
@@ -31,6 +31,9 @@ const PRODUCT_ID_TO_NAME: Record<number, string> = {
 const PAYLOAD_SIZE = 9;
 const SIGNATURE_SIZE = 64;
 const KEY_PREFIX = 'ASNO-';
+const SEGMENT_LENGTH = 4;
+/** The prefix after the same misreading repair as the rest of the key. */
+const MISREAD_PREFIX = 'ASN0';
 
 /**
  * Production Ed25519 public key (DER-encoded SPKI, hex).
@@ -42,10 +45,32 @@ const PRODUCTION_PUBLIC_KEY_HEX =
 // ── Verification result ────────────────────────────────────────────────────
 
 export type VerifyResult =
-    | { valid: true; product: string; serial: number; issuedAt: Date }
+    | {
+        valid: true;
+        /** The key as it was issued, whatever form it was typed in. Send and store this one. */
+        key: string;
+        product: string;
+        serial: number;
+        issuedAt: Date;
+    }
     | { valid: false };
 
 // ── Public API ─────────────────────────────────────────────────────────────
+
+/**
+ * The issued form of a key typed by a person: upper case, hyphens in place, and the Crockford
+ * misreadings (O for 0, I or L for 1) put right. Null when the text is not exactly one key long,
+ * so each licence has one text and the server can look it up.
+ */
+export function canonicalLicenceKey(typed: string): string | null {
+    const characters = typed.replace(/[-\s]/g, '').toUpperCase().replaceAll('O', '0').replace(/[IL]/g, '1');
+    if (!characters.startsWith(MISREAD_PREFIX)) { return null; }
+    const body = characters.slice(MISREAD_PREFIX.length);
+    const raw = decode(body);
+    // Encoding the bytes again must give the same text: no extra characters, no spare bits set
+    if (raw.length !== PAYLOAD_SIZE + SIGNATURE_SIZE || encode(raw) !== body) { return null; }
+    return KEY_PREFIX + body.match(new RegExp(`.{1,${SEGMENT_LENGTH}}`, 'g'))!.join('-');
+}
 
 /**
  * Verify a signed licence key using the embedded production public key.
@@ -62,19 +87,11 @@ export function verifyLicenceKey(key: string): VerifyResult {
  */
 export function verifyLicenceKeyWithPublicKey(key: string, publicKeyHex: string): VerifyResult {
     try {
-        // Must start with ASNO- (case-insensitive)
-        if (!key.toUpperCase().startsWith(KEY_PREFIX)) {
+        const canonical = canonicalLicenceKey(key);
+        if (canonical === null) {
             return { valid: false };
         }
-
-        // Strip prefix, decode the body
-        const body = key.slice(KEY_PREFIX.length);
-        const raw = decode(body);
-
-        // Must be exactly payload + signature bytes
-        if (raw.length < PAYLOAD_SIZE + SIGNATURE_SIZE) {
-            return { valid: false };
-        }
+        const raw = decode(canonical.slice(KEY_PREFIX.length));
 
         const payload = raw.slice(0, PAYLOAD_SIZE);
         const signature = raw.slice(PAYLOAD_SIZE, PAYLOAD_SIZE + SIGNATURE_SIZE);
@@ -104,6 +121,7 @@ export function verifyLicenceKeyWithPublicKey(key: string, publicKeyHex: string)
 
         return {
             valid: true,
+            key: canonical,
             product: productName,
             serial,
             issuedAt: new Date(timestamp * 1000),

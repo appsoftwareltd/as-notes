@@ -10,9 +10,7 @@ import { verifyLicenceKeyWithPublicKey } from '../SignedLicenceService.js';
  * key a person types in a form the offline check accepts must be accepted by the server too,
  * or the extension reads the server's 404 as "revoked".
  *
- * Rules the code breaks are kept as `it.fails`, with the counterexample in the comment. The
- * same verifier, with the same faults, is on the server (as-notes-corporate,
- * signed-licence.property.test.ts).
+ * The same verifier is on the server (as-notes-corporate, signed-licence.property.test.ts).
  *
  * Fixed seed and run count. `LICENCE_FUZZ_RUNS` and `LICENCE_FUZZ_SEED` change them.
  */
@@ -53,8 +51,10 @@ describe('offline licence verification', () => {
     it('accepts every key the server signs, with its product, serial and date', () => {
         fc.assert(
             fc.property(key, ({ product, serial, timestamp }) => {
-                expect(verifyLicenceKeyWithPublicKey(serverKey(product, serial, timestamp), PUBLIC_HEX)).toEqual({
+                const issued = serverKey(product, serial, timestamp);
+                expect(verifyLicenceKeyWithPublicKey(issued, PUBLIC_HEX)).toEqual({
                     valid: true,
+                    key: issued,
                     product: product === 1 ? 'pro_editor' : 'pro_ai_sync',
                     serial,
                     issuedAt: new Date(timestamp * 1000),
@@ -85,14 +85,38 @@ describe('offline licence verification', () => {
         );
     });
 
-    // Bug: only "at least 73 bytes" is checked, so a genuine key with characters added to its end
-    // still verifies offline. Counterexample: any key + "-0000".
-    it.fails('refuses a genuine key with characters added to its end', () => {
+    it('refuses a genuine key with characters added to its end', () => {
         fc.assert(
             fc.property(key, fc.string({ minLength: 1, maxLength: 8, unit: fc.constantFrom(...ALPHABET) }), ({ product, serial, timestamp }, extra) => {
                 expect(verifyLicenceKeyWithPublicKey(`${serverKey(product, serial, timestamp)}-${extra}`, PUBLIC_HEX)).toEqual({ valid: false });
             }),
             fuzz(100),
+        );
+    });
+
+    it('refuses a second text for the same licence: the spare bit of the last character is 0', () => {
+        fc.assert(
+            fc.property(key, ({ product, serial, timestamp }) => {
+                const issued = serverKey(product, serial, timestamp);
+                const twin = issued.slice(0, -1) + ALPHABET[ALPHABET.indexOf(issued.at(-1)!) ^ 1];
+                expect(verifyLicenceKeyWithPublicKey(twin, PUBLIC_HEX)).toEqual({ valid: false });
+            }),
+            fuzz(100),
+        );
+    });
+
+    it('gives the issued text for any form a person may type', () => {
+        fc.assert(
+            fc.property(key, fc.infiniteStream(fc.record({ lower: fc.boolean(), misread: fc.boolean(), gap: fc.constantFrom('', '', '', '-', ' ', '\n') })), ({ product, serial, timestamp }, how) => {
+                const issued = serverKey(product, serial, timestamp);
+                const typed = [...issued.replaceAll('-', '')].map((c) => {
+                    const { lower, misread, gap } = how.next().value;
+                    const read = misread ? ({ '0': 'O', 'O': '0', '1': 'I' } as Record<string, string>)[c] ?? c : c;
+                    return (lower ? read.toLowerCase() : read) + gap;
+                }).join('');
+                expect(verifyLicenceKeyWithPublicKey(typed, PUBLIC_HEX)).toMatchObject({ valid: true, key: issued });
+            }),
+            fuzz(300),
         );
     });
 });

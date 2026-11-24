@@ -129,7 +129,7 @@ export async function verifyLicenceFromSettings(
 
     const product = result.product as LicenceProduct;
     const state: LicenceState = { status: 'valid', product };
-    await persistLicenceState(context.secrets, key, state);
+    await persistLicenceState(context.secrets, result.key, state);
     return state;
 }
 
@@ -151,7 +151,7 @@ export async function loadCachedLicenceState(
  *
  * Flow:
  *   1. Verify Ed25519 signature locally (instant, offline).
- *   2. If valid, POST to the server with a 3-second timeout.
+ *   2. If valid, POST the key as issued (not as typed) to the server with a 3-second timeout.
  *   3. If the server responds 403/404 (revoked/unknown), return invalid.
  *   4. If the server confirms (200) or is unreachable/errors, return valid.
  *
@@ -178,7 +178,7 @@ export async function activateLicenceKey(
     }
 
     // Check with the server (short timeout -- don't block the user long).
-    const revoked = await checkServerRevocationStatus(trimmed, context);
+    const revoked = await checkServerRevocationStatus(result.key, context);
     if (revoked) {
         await clearPersistedState(context.secrets);
         return invalidLicenceState();
@@ -187,7 +187,7 @@ export async function activateLicenceKey(
     // Build and persist valid state.
     const product = result.product as LicenceProduct;
     const state: LicenceState = { status: 'valid', product };
-    await persistLicenceState(context.secrets, trimmed, state);
+    await persistLicenceState(context.secrets, result.key, state);
 
     return state;
 }

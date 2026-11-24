@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * A person types or pastes a licence key. The offline check accepts lower case, missing or extra
  * hyphens, spaces and the Crockford misreadings (O for 0, I or L for 1). The server looks the key
- * up by its exact upper-cased text and answers 404 to any other form, and the extension reads a
+ * up by its issued text and an older server answers 404 to any other form, and the extension reads a
  * 404 as "revoked". So any form the offline check accepts must be sent in the form the server
  * knows.
  *
@@ -82,20 +82,18 @@ describe('activating a typed licence key', () => {
         );
     });
 
-    // Bug: the key is sent to the server as typed (only trimmed). A key pasted without its
-    // hyphens, with spaces, or typed with O for 0 passes the offline check, gets 404 from the
-    // server, and is shown as revoked. Counterexample: the issued key with its hyphens removed.
-    it.fails('activates a key typed without hyphens or with O for 0', async () => {
+    it('activates a key typed without hyphens or with O for 0, and stores it as issued', async () => {
         await fc.assert(
-            fc.asyncProperty(fc.nat({ max: 0xffffffff }), fc.constantFrom('no-hyphens', 'o-for-zero', 'spaces'), async (serial, form) => {
+            fc.asyncProperty(fc.nat({ max: 0xffffffff }), fc.constantFrom('no-hyphens', 'no-hyphens-at-all', 'o-for-zero', 'l-for-one', 'spaces'), async (serial, form) => {
                 const issued = serverKey(serial);
                 const body = issued.slice(5);
                 const typed =
-                    form === 'no-hyphens' ? `ASNO-${body.replaceAll('-', '')}` : form === 'spaces' ? `ASNO-${body.replaceAll('-', ' ')}` : `ASNO-${body.replaceAll('0', 'O')}`;
+                    form === 'no-hyphens' ? `ASNO-${body.replaceAll('-', '')}` : form === 'no-hyphens-at-all' ? issued.replaceAll('-', '') : form === 'l-for-one' ? `ASNO-${body.replaceAll('1', 'l')}` : form === 'spaces' ? `ASNO-${body.replaceAll('-', ' ')}` : `ASNO-${body.replaceAll('0', 'O')}`;
                 fc.pre(typed !== issued);
                 vi.stubGlobal('fetch', serverKnowing(issued));
                 const state = await activateLicenceKey(typed, context);
                 expect(state.status).toBe('valid');
+                expect(secrets.get('as-notes.licenceKey')).toBe(issued);
             }),
             fuzz(30),
         );
