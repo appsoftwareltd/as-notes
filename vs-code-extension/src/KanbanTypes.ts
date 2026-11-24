@@ -92,7 +92,7 @@ export function isProtectedLane(slug: string): boolean {
 }
 
 export function isReservedLane(slug: string): boolean {
-    return RESERVED_LANES.includes(slug);
+    return RESERVED_LANES.includes(slug) || slug === ASSETS_DIR;
 }
 
 /** Check whether a filename has an image extension. */

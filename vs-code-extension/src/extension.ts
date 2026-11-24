@@ -39,6 +39,7 @@ import * as EncryptionService from './EncryptionService.js';
 import { registerSafeFeature, flushSafeSessionForShutdown } from './SafeFeature.js';
 import { ensurePreCommitHook } from './GitHookService.js';
 import { applyAssetPathSettings } from './ImageDropProvider.js';
+import { slugifyBoard } from './KanbanTypes.js';
 import { LiveIndexQueue } from './LiveIndexQueue.js';
 import { LogService, NO_OP_LOGGER, formatLogError, setActiveLogger } from './LogService.js';
 import { findInnermostOpenBracket, hasNewCompleteWikilink } from './CompletionUtils.js';
@@ -1171,7 +1172,16 @@ async function enterFullMode(
     );
     fullModeDisposables.push(
         vscode.commands.registerCommand('as-notes.createKanbanBoard', async () => {
-            const name = await vscode.window.showInputBox({ prompt: 'Board name', placeHolder: 'My Board' });
+            const existing = await kanbanBoardConfigStore!.listBoards();
+            const name = await vscode.window.showInputBox({
+                prompt: 'Board name',
+                placeHolder: 'My Board',
+                validateInput: (value) => {
+                    const boardSlug = slugifyBoard(value);
+                    if (!boardSlug) { return 'A board name needs at least one letter (a to z) or digit'; }
+                    return existing.includes(boardSlug) ? `A board named "${boardSlug}" already exists` : null;
+                },
+            });
             if (!name) return;
             const slug = await kanbanBoardConfigStore!.createBoard(name);
             await kanbanStore!.selectBoard(slug);

@@ -9,6 +9,7 @@ export class KanbanStore {
     private cards: Map<string, Card> = new Map();
     private readonly kanbanUri: vscode.Uri;
     private boardSlug: string = '';
+    private lastOperation: Promise<void> = Promise.resolve();
     private readonly _onDidChange = new vscode.EventEmitter<void>();
     readonly onDidChange = this._onDidChange.event;
     private readonly logger: LogService;
@@ -38,16 +39,35 @@ export class KanbanStore {
         return vscode.Uri.joinPath(this.boardUri, ASSETS_DIR);
     }
 
+    /**
+     * Run `operation` after every operation asked for before it. Each one reads a card file,
+     * waits, and writes: two at once could write a card into two lanes, or drop a move that
+     * arrives while the board is being reloaded.
+     */
+    private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.lastOperation.then(operation);
+        this.lastOperation = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
     /** Set the active board and reload cards. */
-    async selectBoard(slug: string): Promise<void> {
-        this.boardSlug = slug;
-        await this.reload();
+    selectBoard(slug: string): Promise<void> {
+        return this.enqueue(async () => {
+            this.boardSlug = slug;
+            await this.loadCards();
+        });
     }
 
     /** Load all cards for the current board from disk. */
-    async reload(): Promise<void> {
-        this.cards.clear();
+    reload(): Promise<void> {
+        return this.enqueue(() => this.loadCards());
+    }
+
+    private async loadCards(): Promise<void> {
+        // The cards stay readable until the new ones are all loaded
+        const loaded = new Map<string, Card>();
         if (!this.boardSlug) {
+            this.cards = loaded;
             this._onDidChange.fire();
             return;
         }
@@ -57,17 +77,18 @@ export class KanbanStore {
                 if (type === vscode.FileType.Directory
                     && !RESERVED_LANES.includes(name)
                     && name !== ASSETS_DIR) {
-                    await this.loadCardsFromDirectory(name);
+                    await this.loadCardsFromDirectory(name, loaded);
                 }
             }
-            this.logger.info('kanbanStore', `Loaded ${this.cards.size} cards for board "${this.boardSlug}"`);
+            this.logger.info('kanbanStore', `Loaded ${loaded.size} cards for board "${this.boardSlug}"`);
         } catch {
             // Board directory may not exist yet
         }
+        this.cards = loaded;
         this._onDidChange.fire();
     }
 
-    private async loadCardsFromDirectory(lane: string): Promise<void> {
+    private async loadCardsFromDirectory(lane: string, into: Map<string, Card>): Promise<void> {
         const dirUri = vscode.Uri.joinPath(this.boardUri, lane);
         let entries: [string, vscode.FileType][];
         try {
@@ -88,7 +109,7 @@ export class KanbanStore {
                         if (!card.slug) {
                             card.slug = KanbanStore.extractSlugFromId(card.id);
                         }
-                        this.cards.set(card.id, card);
+                        into.set(card.id, card);
                     }
                 } catch {
                     // skip unreadable files
@@ -153,7 +174,11 @@ export class KanbanStore {
         return vscode.Uri.joinPath(this.assetsUri, id);
     }
 
-    async save(card: Card): Promise<void> {
+    save(card: Card): Promise<void> {
+        return this.enqueue(() => this.writeCard(card));
+    }
+
+    private async writeCard(card: Card): Promise<void> {
         card.updated = new Date().toISOString();
         this.cards.set(card.id, card);
         const laneDir = vscode.Uri.joinPath(this.boardUri, card.lane);
@@ -177,13 +202,22 @@ export class KanbanStore {
         this._onDidChange.fire();
     }
 
-    async moveCardToLane(id: string, newLane: string): Promise<void> {
+    /** Move a card to a lane, with the changes made to the object `get(id)` gave. */
+    moveCardToLane(id: string, newLane: string): Promise<void> {
         const card = this.cards.get(id);
-        if (!card) { return; }
+        if (!card) { return Promise.resolve(); }
+        return this.enqueue(() => this.writeMovedCard(card, newLane));
+    }
 
-        const oldLane = card.lane;
+    private async writeMovedCard(card: Card, newLane: string): Promise<void> {
+        const { id } = card;
+        const current = this.cards.get(id);
+        if (!current) { return; } // deleted since
+
+        const oldLane = current.lane;
         if (oldLane === newLane) {
-            await this.save(card);
+            card.lane = newLane;
+            await this.writeCard(card);
             return;
         }
 
@@ -219,8 +253,14 @@ export class KanbanStore {
         this._onDidChange.fire();
     }
 
-    async delete(id: string): Promise<void> {
+    delete(id: string): Promise<void> {
         const card = this.cards.get(id);
+        this.cards.delete(id); // at once, so that nothing finds it any more
+        return this.enqueue(() => this.removeCard(id, card));
+    }
+
+    private async removeCard(id: string, known: Card | undefined): Promise<void> {
+        const card = this.cards.get(id) ?? known;
         this.cards.delete(id);
         const cardUri = card
             ? vscode.Uri.joinPath(this.boardUri, card.lane, `${id}.md`)
@@ -253,7 +293,11 @@ export class KanbanStore {
     }
 
     /** Copy a file into the card's asset directory and return metadata. */
-    async addAsset(cardId: string, sourceUri: vscode.Uri, addedBy?: string): Promise<AssetMeta | null> {
+    addAsset(cardId: string, sourceUri: vscode.Uri, addedBy?: string): Promise<AssetMeta | null> {
+        return this.enqueue(() => this.writeAsset(cardId, sourceUri, addedBy));
+    }
+
+    private async writeAsset(cardId: string, sourceUri: vscode.Uri, addedBy?: string): Promise<AssetMeta | null> {
         const card = this.cards.get(cardId);
         if (!card) { return null; }
 
@@ -281,12 +325,16 @@ export class KanbanStore {
             card.assets.push(meta);
         }
 
-        await this.save(card);
+        await this.writeCard(card);
         return meta;
     }
 
     /** Remove an asset file and its YAML reference. */
-    async removeAsset(cardId: string, filename: string): Promise<void> {
+    removeAsset(cardId: string, filename: string): Promise<void> {
+        return this.enqueue(() => this.deleteAsset(cardId, filename));
+    }
+
+    private async deleteAsset(cardId: string, filename: string): Promise<void> {
         const card = this.cards.get(cardId);
         if (!card) { return; }
 
@@ -299,7 +347,7 @@ export class KanbanStore {
             card.assets = card.assets.filter((a) => a.filename !== filename);
             if (card.assets.length === 0) { card.assets = undefined; }
         }
-        await this.save(card);
+        await this.writeCard(card);
     }
 
     // ── Static helpers ─────────────────────────────────────────────────────
@@ -327,12 +375,17 @@ export class KanbanStore {
             .replace(/_+$/, '');
     }
 
+    /** A front matter fence. An indented `---` is text, such as a line of a description. */
+    private static isFence(line: string): boolean {
+        return /^---\s*$/.test(line);
+    }
+
     /** Extract the markdown body (everything after the closing `---` of frontmatter). */
     static extractMarkdownBody(text: string): string {
         const lines = text.split(/\r?\n/);
-        if (lines.length === 0 || lines[0].trim() !== '---') { return text; }
+        if (lines.length === 0 || !KanbanStore.isFence(lines[0])) { return text; }
         for (let i = 1; i < lines.length; i++) {
-            if (lines[i].trim() === '---') {
+            if (KanbanStore.isFence(lines[i])) {
                 return lines.slice(i + 1).join('\n');
             }
         }
@@ -410,11 +463,11 @@ export class KanbanStore {
             let frontmatterText: string;
             let body: string;
 
-            if (lines.length > 0 && lines[0].trim() === '---') {
+            if (lines.length > 0 && KanbanStore.isFence(lines[0])) {
                 // Find closing ---
                 let endIdx = -1;
                 for (let i = 1; i < lines.length; i++) {
-                    if (lines[i].trim() === '---') { endIdx = i; break; }
+                    if (KanbanStore.isFence(lines[i])) { endIdx = i; break; }
                 }
                 if (endIdx === -1) { return null; } // No closing fence
                 frontmatterText = lines.slice(1, endIdx).join('\n');

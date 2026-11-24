@@ -75,6 +75,10 @@ export class KanbanBoardConfigStore {
         const slug = slugifyBoard(name);
         if (!slug) { throw new Error('Invalid board name'); }
 
+        if ((await this.listBoards()).includes(slug)) {
+            throw new Error(`A board named "${slug}" already exists`);
+        }
+
         const boardDir = vscode.Uri.joinPath(this.kanbanUri, slug);
         await vscode.workspace.fs.createDirectory(boardDir);
 
