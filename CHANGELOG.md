@@ -4,6 +4,20 @@ All notable changes to AS Notes will be documented here.
 
 ## Pending Release
 
+- Fix: Selecting another safe file while a password safe was open no longer lets the next save overwrite it with the open safe. The open safe is saved and locked first, and is only ever written to the file it was opened from.
+- Fix: Text typed into a safe entry while a save runs is kept. Saves run one at a time, and locking asks about unsaved edits when `as-notes.safe.autoSaveOnLock` is off. A lock you ask for leaves the safe open when it cannot be saved.
+- Fix: Table commands keep text after an escaped pipe, column alignments and cells beyond the header. Formatting or removing a column could drop them.
+- Fix: Pasting a line that ends in a line break into the middle of an outliner bullet keeps the text after the cursor.
+- Fix: A kanban card whose description has a line of three dashes is no longer lost, and drags, edits and deletes made while a board reloads are kept. Creating a board with the name of an existing one no longer resets it.
+- Fix: A licence key typed without hyphens, or with O for 0 or I or l for 1, is accepted.
+- Fix: A page deleted or renamed just after an edit no longer comes back in autocomplete and search, edits to several files at once are all indexed, and ignored files and encrypted notes stay out of the index while they are edited.
+- Fix: Renaming an alias changes only that alias, and keeps the file's line endings.
+- Fix: A task that begins with a word like `#Waiting` or `#P10` is no longer read as tagged `#W` or `#P1`.
+- Fix: The Backlinks panel no longer treats file names as code, folds the group you click, and shows its icons.
+- Fix: The Search view no longer opens its list by itself after a save.
+- Fix: Template placeholders such as `{{constructor}}` are left as they are.
+- Publishing: Pages whose names differ only in characters dropped from the URL are published to files of their own, and names with no letters a to z or digits get a file name.
+
 ## [2.6.1] - 2026-07-10
 
 - Feature: KeePass password safe (Pro). Open, edit, and create standard KeePass KDBX 4 (`.kdbx`) files directly in VS Code - interoperable with KeePassXC and other KeePass clients. Unlock with a master password plus an optional key file (composite key); the safe path and key-file path are stored per-machine and never committed. Browse groups and entries in the "KeePass Password Safe" sidebar with search, drag-and-drop to move items between groups, group create/rename/delete, and copy-to-clipboard (auto-clearing). Edit entries in a full Tailwind editor: standard and custom fields (add/rename/remove), tags, authenticator keys (TOTP - accepts otpauth URIs and Bitwarden-style base32 secrets, with the live code shown beneath the field), attachments (add/open/save/delete), icon (with previews, reflected in the sidebar), expiry, and browsable history with restore. New safes use Argon2id with a random per-file salt; a guided wizard walks through location, master password, and optional key-file generation. Idle auto-lock wipes the decrypted safe from memory. Settings: `as-notes.safe.autoLock`, `as-notes.safe.autoSaveOnLock`, `as-notes.safe.autoLockTimeoutSeconds`, `as-notes.safe.allowOpenAttachments`, `as-notes.safe.clipboardClearSeconds`.
