@@ -45,6 +45,9 @@ describe('updateAlias', () => {
                 const is = updated.split('\n');
                 expect(is.length).toBe(was.length);
                 expect(is.filter((line, i) => line !== was[i]).length).toBe(1);
+                // Quotes and spaces stay too, except around a list item, whose line is written anew
+                const renamedAll = documentWith(aliases.map((a) => (a === old ? renamed : a)), style, end, q);
+                expect(style === 'list' ? updated.replaceAll(q || '\0', '') : updated).toBe(style === 'list' ? renamedAll.replaceAll(q || '\0', '') : renamedAll);
                 expect(is.map((line) => line.endsWith('\r'))).toEqual(was.map((line) => line.endsWith('\r')));
             }),
             fuzz(3000),

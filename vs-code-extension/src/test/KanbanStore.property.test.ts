@@ -150,7 +150,7 @@ describe('operations that arrive together', () => {
                     expect(KanbanStore.extractMarkdownBody(text)).toBe('Body text.');
                 }
             }),
-            fuzz(800),
+            fuzz(3000),
         );
     });
 });
