@@ -118,6 +118,13 @@ const request = fc.oneof(
     { weight: 2, arbitrary: fc.record({ kind: fc.constant('pause' as const) }) },
 );
 
+/** Let what was asked for start, and one of its answers come. */
+async function letOneAnswer(s: fc.Scheduler): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (s.count() > 0) { await s.waitOne(); }
+    await new Promise((resolve) => setImmediate(resolve));
+}
+
 describe('saving the safe', () => {
     it('keeps text typed during a save, writes the newest state last, and only to its own file', async () => {
         await fc.assert(
@@ -140,8 +147,8 @@ describe('saving the safe', () => {
                         running.push(fake.panels[r.editor]!.receive({ type: 'save' }));
                     } else if (r.kind === 'repoint') {
                         await session.setSafePath('/safes/other.kdbx');
-                    } else if (s.count() > 0) {
-                        await s.waitOne();
+                    } else {
+                        await letOneAnswer(s);
                     }
                 }
                 await s.waitFor(Promise.all(running));
@@ -178,7 +185,7 @@ describe('saving the safe', () => {
                 for (const step of steps) {
                     if (step === 'change') { entries[0]!.fields.set('Title', `title ${++n}`); session.markDirty(); }
                     else if (step === 'save') { running.push(session.save()); }
-                    else if (s.count() > 0) { await s.waitOne(); }
+                    else { await letOneAnswer(s); }
                 }
                 await s.waitFor(Promise.all(running));
                 if (!session.isDirty) {
@@ -192,18 +199,30 @@ describe('saving the safe', () => {
 
     it('locking waits for a save in flight and writes changes made during it', async () => {
         await fc.assert(
-            fc.asyncProperty(fc.scheduler(), fc.boolean(), fc.boolean(), async (s, saving, changeDuring) => {
+            fc.asyncProperty(fc.scheduler(), fc.boolean(), fc.boolean(), fc.boolean(), async (s, saving, changeDuring, late) => {
                 const session = newSession();
                 await session.setSafePath('/safes/mine.kdbx');
                 const { entries } = openSampleSafe(session, 'Mine', '/safes/mine.kdbx');
                 fake.wait = () => s.schedule(Promise.resolve());
                 const running: Promise<unknown>[] = [];
-                if (saving) running.push(session.save());
+                if (saving) {
+                    running.push(session.save());
+                    await new Promise((resolve) => setImmediate(resolve)); // the save has started
+                }
                 if (changeDuring) { entries[0]!.fields.set('Title', 'changed'); session.markDirty(); }
-                running.push(session.lock('manual', true), session.lock('idle', true));
+                let atLock = '';
+                const locked = session.lock('manual', true).then(() => { atLock = fake.files.get('/safes/mine.kdbx')!; });
+                running.push(locked, session.lock('idle', true));
+                let last = changeDuring ? 'changed' : 'start 0';
+                if (late) {
+                    // Changed while the lock is saving
+                    await letOneAnswer(s);
+                    if (session.isUnlocked) { entries[0]!.fields.set('Title', 'late'); session.markDirty(); last = 'late'; }
+                }
                 await s.waitFor(Promise.all(running));
                 expect(session.isUnlocked).toBe(false);
-                expect(JSON.parse(fake.files.get('/safes/mine.kdbx')!)[1][0]).toBe(changeDuring ? 'changed' : 'start 0');
+                // The file is current by the time the lock ends
+                expect(JSON.parse(atLock)[1][0]).toBe(last);
             }),
             fuzz(200),
         );

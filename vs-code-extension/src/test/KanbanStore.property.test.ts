@@ -68,6 +68,13 @@ const typed = fc.oneof(
 const writable = typed.map((s) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f﻿￾￿]/g, '').replace(/\r/g, '').replace(/[\ud800-\udfff]/g, ''));
 const day = fc.integer({ min: 10, max: 28 }).map((d) => `2026-05-${d}`);
 
+/** Let what was asked for start, and one of its answers come. */
+async function letOneAnswer(s: fc.Scheduler): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (s.count() > 0) { await s.waitOne(); }
+    await new Promise((resolve) => setImmediate(resolve));
+}
+
 describe('a card file', () => {
     it('reads back as the card that was written, with the same body', () => {
         fc.assert(
@@ -95,12 +102,13 @@ const request = fc.oneof(
     { weight: 3, arbitrary: fc.record({ kind: fc.constant('edit' as const), id: fc.constantFrom(...ids), text: fc.stringMatching(/^[a-z]{1,4}$/) }) },
     { weight: 1, arbitrary: fc.record({ kind: fc.constant('delete' as const), id: fc.constantFrom(...ids) }) },
     { weight: 3, arbitrary: fc.record({ kind: fc.constant('reload' as const) }) },
+    { weight: 4, arbitrary: fc.record({ kind: fc.constant('pause' as const) }) },
 );
 
 describe('operations that arrive together', () => {
     it('leave each card in one lane, as the last request for it asked', async () => {
         await fc.assert(
-            fc.asyncProperty(fc.scheduler(), fc.array(request, { minLength: 1, maxLength: 6 }), async (s, requests) => {
+            fc.asyncProperty(fc.scheduler(), fc.array(request, { minLength: 1, maxLength: 10 }), async (s, requests) => {
                 disk.files.clear();
                 disk.wait = async () => undefined;
                 const store = new KanbanStore({ path: 'kanban' } as never);
@@ -112,6 +120,7 @@ describe('operations that arrive together', () => {
                 const started: Promise<unknown>[] = [];
                 for (const r of requests) {
                     // As the panel handles a message: find the card now, change it, ask for a write
+                    if (r.kind === 'pause') { await letOneAnswer(s); continue; }
                     if (r.kind === 'reload') { started.push(store.reload()); continue; }
                     const card = store.get(r.id);
                     const want = expected.get(r.id);

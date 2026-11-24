@@ -9,6 +9,12 @@ export class KanbanStore {
     private cards: Map<string, Card> = new Map();
     private readonly kanbanUri: vscode.Uri;
     private boardSlug: string = '';
+    /** The lane folder each card's file is in, which its `lane` differs from until it is written. */
+    private onDisk: Map<string, string> = new Map();
+    /** How many writes are asked for and not done, by card. A reload leaves these cards as they are. */
+    private readonly pending = new Map<string, number>();
+    /** Cards whose deletion is asked for and not done. Nothing brings these back. */
+    private readonly deleting = new Set<string>();
     private lastOperation: Promise<void> = Promise.resolve();
     private readonly _onDidChange = new vscode.EventEmitter<void>();
     readonly onDidChange = this._onDidChange.event;
@@ -53,6 +59,7 @@ export class KanbanStore {
     /** Set the active board and reload cards. */
     selectBoard(slug: string): Promise<void> {
         return this.enqueue(async () => {
+            if (slug !== this.boardSlug) { this.cards = new Map(); }
             this.boardSlug = slug;
             await this.loadCards();
         });
@@ -68,6 +75,7 @@ export class KanbanStore {
         const loaded = new Map<string, Card>();
         if (!this.boardSlug) {
             this.cards = loaded;
+            this.onDisk.clear();
             this._onDidChange.fire();
             return;
         }
@@ -84,6 +92,12 @@ export class KanbanStore {
         } catch {
             // Board directory may not exist yet
         }
+        this.onDisk = new Map([...loaded].map(([id, card]) => [id, card.lane]));
+        for (const id of this.pending.keys()) {
+            const card = this.cards.get(id);
+            if (card) { loaded.set(id, card); }
+        }
+        for (const id of this.deleting) { loaded.delete(id); }
         this.cards = loaded;
         this._onDidChange.fire();
     }
@@ -174,62 +188,39 @@ export class KanbanStore {
         return vscode.Uri.joinPath(this.assetsUri, id);
     }
 
+    /** Write a card. The board shows it at once; the file follows. */
     save(card: Card): Promise<void> {
-        return this.enqueue(() => this.writeCard(card));
+        if (this.deleting.has(card.id)) { return Promise.resolve(); }
+        this.cards.set(card.id, card);
+        this.pending.set(card.id, (this.pending.get(card.id) ?? 0) + 1);
+        // A board selected before the write runs is not the one the card is on
+        const board = this.boardSlug;
+        return this.enqueue(() => (board === this.boardSlug ? this.writeCard(card) : Promise.resolve()).finally(() => {
+            const left = this.pending.get(card.id)! - 1;
+            if (left > 0) { this.pending.set(card.id, left); } else { this.pending.delete(card.id); }
+        }));
+    }
+
+    /** Move a card to a lane, with any changes made to the object `get(id)` gave. */
+    async moveCardToLane(id: string, newLane: string): Promise<void> {
+        const card = this.cards.get(id);
+        if (!card) { return; }
+        card.lane = newLane;
+        await this.save(card);
     }
 
     private async writeCard(card: Card): Promise<void> {
-        card.updated = new Date().toISOString();
-        this.cards.set(card.id, card);
-        const laneDir = vscode.Uri.joinPath(this.boardUri, card.lane);
-        try {
-            await vscode.workspace.fs.createDirectory(laneDir);
-        } catch { /* exists */ }
-        const uri = this.getCardUri(card.id);
-        // Read existing file to preserve markdown body (entries)
-        let existingBody = '';
-        try {
-            const existing = await vscode.workspace.fs.readFile(uri);
-            const existingText = new TextDecoder().decode(existing);
-            existingBody = KanbanStore.extractMarkdownBody(existingText);
-        } catch { /* new file */ }
-        // Keep parsedEntries in sync with the body on disk
-        const parsed = KanbanStore.parseEntries(existingBody);
-        card.parsedEntries = parsed.length > 0 ? parsed : undefined;
-        const content = new TextEncoder().encode(KanbanStore.serialise(card, existingBody));
-        await vscode.workspace.fs.writeFile(uri, content);
-        this.logger.info('kanbanStore', `Saved card ${card.id}`);
-        this._onDidChange.fire();
-    }
-
-    /** Move a card to a lane, with the changes made to the object `get(id)` gave. */
-    moveCardToLane(id: string, newLane: string): Promise<void> {
-        const card = this.cards.get(id);
-        if (!card) { return Promise.resolve(); }
-        return this.enqueue(() => this.writeMovedCard(card, newLane));
-    }
-
-    private async writeMovedCard(card: Card, newLane: string): Promise<void> {
         const { id } = card;
-        const current = this.cards.get(id);
-        if (!current) { return; } // deleted since
+        if (this.deleting.has(id)) { return; }
+        card.updated = new Date().toISOString();
 
-        const oldLane = current.lane;
-        if (oldLane === newLane) {
-            card.lane = newLane;
-            await this.writeCard(card);
-            return;
-        }
-
-        const oldUri = vscode.Uri.joinPath(this.boardUri, oldLane, `${id}.md`);
-        const newDir = vscode.Uri.joinPath(this.boardUri, newLane);
+        const newDir = vscode.Uri.joinPath(this.boardUri, card.lane);
         const newUri = vscode.Uri.joinPath(newDir, `${id}.md`);
+        const lane = card.lane;
+        const oldLane = this.onDisk.get(id) ?? lane;
+        const oldUri = vscode.Uri.joinPath(this.boardUri, oldLane, `${id}.md`);
 
         try { await vscode.workspace.fs.createDirectory(newDir); } catch { /* exists */ }
-
-        card.lane = newLane;
-        card.updated = new Date().toISOString();
-        this.cards.set(id, card);
 
         // Read existing file to preserve markdown body (entries)
         let existingBody = '';
@@ -237,36 +228,39 @@ export class KanbanStore {
             const existing = await vscode.workspace.fs.readFile(oldUri);
             const existingText = new TextDecoder().decode(existing);
             existingBody = KanbanStore.extractMarkdownBody(existingText);
-        } catch { /* file may not exist */ }
+        } catch { /* new file */ }
+        // Keep parsedEntries in sync with the body on disk
         const parsed = KanbanStore.parseEntries(existingBody);
         card.parsedEntries = parsed.length > 0 ? parsed : undefined;
         const content = new TextEncoder().encode(KanbanStore.serialise(card, existingBody));
         await vscode.workspace.fs.writeFile(newUri, content);
+        this.onDisk.set(id, lane);
 
-        try {
-            await vscode.workspace.fs.delete(oldUri);
-        } catch {
-            // old file may not exist
+        if (oldLane !== lane) {
+            try {
+                await vscode.workspace.fs.delete(oldUri);
+            } catch {
+                // old file may not exist
+            }
+            this.logger.info('kanbanStore', `Moved card ${id} from ${oldLane} to ${lane}`);
+        } else {
+            this.logger.info('kanbanStore', `Saved card ${id}`);
         }
-
-        this.logger.info('kanbanStore', `Moved card ${id} from ${oldLane} to ${newLane}`);
         this._onDidChange.fire();
     }
 
     delete(id: string): Promise<void> {
         const card = this.cards.get(id);
-        this.cards.delete(id); // at once, so that nothing finds it any more
-        return this.enqueue(() => this.removeCard(id, card));
+        this.cards.delete(id);
+        this.deleting.add(id);
+        return this.enqueue(() => this.removeCard(id, card).finally(() => this.deleting.delete(id)));
     }
 
-    private async removeCard(id: string, known: Card | undefined): Promise<void> {
-        const card = this.cards.get(id) ?? known;
-        this.cards.delete(id);
-        const cardUri = card
-            ? vscode.Uri.joinPath(this.boardUri, card.lane, `${id}.md`)
-            : this.getCardUri(id);
+    private async removeCard(id: string, card: Card | undefined): Promise<void> {
+        const lane = this.onDisk.get(id) ?? card?.lane ?? 'todo';
+        this.onDisk.delete(id);
         try {
-            await vscode.workspace.fs.delete(cardUri);
+            await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.boardUri, lane, `${id}.md`));
             this.logger.info('kanbanStore', `Deleted card ${id}`);
         } catch { /* file may not exist */ }
 
