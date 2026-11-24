@@ -152,12 +152,16 @@ function renderBoard(): void {
                 document.getElementById('modal-backdrop')?.removeAttribute('hidden');
                 configureModalMode();
                 populateModal(card);
-                restoreEditInputs(savedAssignee, savedPriority, savedDueDate, savedLane, pendingLabelInput, savedWaiting);
+                restoreEditInputs(savedDescription, savedAssignee, savedPriority, savedDueDate, savedLane, pendingLabelInput, savedWaiting);
             } else {
                 modalCardId = null; modalLabels = [];
             }
         }
     }
+
+    // A question about a card stays open while its card is there
+    if (pendingRemoval && !state.cards.some(c => c.id === pendingRemoval!.cardId)) { pendingRemoval = null; }
+    showRemoveConfirm();
 }
 
 function restoreCreateInputs(title: string, desc: string, lane: string, priority: string, assignee: string, dueDate: string, labelInput: string, waiting: boolean): void {
@@ -179,19 +183,20 @@ function restoreCreateInputs(title: string, desc: string, lane: string, priority
     if (waitingEl) waitingEl.checked = waiting;
 }
 
-function restoreEditInputs(assignee: string, priority: string, dueDate: string, lane: string, labelInput: string, waiting: boolean): void {
-    const assigneeEl = document.getElementById('modal-assignee') as HTMLInputElement | null;
-    if (assigneeEl && assignee) assigneeEl.value = assignee;
-    const priorityEl = document.getElementById('modal-priority') as HTMLSelectElement | null;
-    if (priorityEl && priority) priorityEl.value = priority;
-    const dueDateEl = document.getElementById('modal-duedate') as HTMLInputElement | null;
-    if (dueDateEl && dueDate) dueDateEl.value = dueDate;
-    const laneEl = document.getElementById('modal-lane') as HTMLSelectElement | null;
-    if (laneEl && lane) laneEl.value = lane;
-    const labelInputEl = document.getElementById('modal-label-input') as HTMLInputElement | null;
-    if (labelInputEl && labelInput) labelInputEl.value = labelInput;
+/** Put back what is typed in the dialog, an emptied field too. */
+function restoreEditInputs(desc: string, assignee: string, priority: string, dueDate: string, lane: string, labelInput: string, waiting: boolean): void {
+    const set = (id: string, value: string) => {
+        const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
+        if (el) { el.value = value; }
+    };
+    set('modal-description', desc);
+    set('modal-assignee', assignee);
+    set('modal-priority', priority);
+    set('modal-duedate', dueDate);
+    if (lane) { set('modal-lane', lane); }
+    set('modal-label-input', labelInput);
     const waitingEl = document.getElementById('modal-waiting') as HTMLInputElement | null;
-    if (waitingEl) waitingEl.checked = waiting;
+    if (waitingEl) { waitingEl.checked = waiting; }
 }
 
 function buildBoardHtml(): string {
@@ -412,15 +417,15 @@ function handleClick(e: MouseEvent): void {
     if (t.closest('#dp-next')) { dpNavigate(1); return; }
     const dayBtn = t.closest('[data-dp-day]') as HTMLElement | null;
     if (dayBtn) { dpSelectDay(dayBtn.dataset.dpDay!); return; }
-    if ((t as HTMLElement).id === 'confirm-cancel') { hideArchiveConfirm(); return; }
-    if ((t as HTMLElement).id === 'confirm-archive') { confirmArchive(); return; }
-    if ((t as HTMLElement).id === 'confirm-backdrop') { hideArchiveConfirm(); return; }
+    if ((t as HTMLElement).id === 'confirm-cancel') { hideRemoveConfirm(); return; }
+    if ((t as HTMLElement).id === 'confirm-remove') { confirmRemove(); return; }
+    if ((t as HTMLElement).id === 'confirm-backdrop') { hideRemoveConfirm(); return; }
 
     const archiveBtn = t.closest('[data-archive-card-id]') as HTMLElement | null;
-    if (archiveBtn) { e.stopPropagation(); showArchiveConfirm(archiveBtn.dataset.archiveCardId!); return; }
+    if (archiveBtn) { e.stopPropagation(); askBeforeRemoving('archiveCard', archiveBtn.dataset.archiveCardId!); return; }
 
     const deleteBtn = t.closest('[data-delete-card-id]') as HTMLElement | null;
-    if (deleteBtn) { e.stopPropagation(); vscode.postMessage({ type: 'deleteCard', cardId: deleteBtn.dataset.deleteCardId }); return; }
+    if (deleteBtn) { e.stopPropagation(); askBeforeRemoving('deleteCard', deleteBtn.dataset.deleteCardId!); return; }
 
     const removeBtn = t.closest('[data-remove-lane-id]') as HTMLElement | null;
     if (removeBtn) { e.stopPropagation(); vscode.postMessage({ type: 'removeLane', laneId: removeBtn.dataset.removeLaneId }); return; }
@@ -470,7 +475,7 @@ function handleKeydown(e: KeyboardEvent): void {
         if (overlay && !overlay.hasAttribute('hidden')) { overlay.setAttribute('hidden', ''); return; }
         const lightbox = document.querySelector('.lightbox-backdrop');
         if (lightbox) { lightbox.remove(); return; }
-        if (confirmCardId) { hideArchiveConfirm(); } else { closeModal(); }
+        if (pendingRemoval) { hideRemoveConfirm(); } else { closeModal(); }
         return;
     }
     if (e.key === 'Enter' && (e.target as Element).id === 'modal-label-input') { e.preventDefault(); addLabelTag(); return; }
@@ -858,23 +863,40 @@ function buildDiscardConfirmHtml(): string {
     </div>`;
 }
 
-let confirmCardId: string | null = null;
+type Removal = 'archiveCard' | 'deleteCard';
+const REMOVALS: Record<Removal, { message: string; button: string }> = {
+    archiveCard: { message: 'Archive this card? It will be hidden from all lanes.', button: 'Archive' },
+    deleteCard: { message: 'Delete this card and its attachments? This cannot be undone.', button: 'Delete' },
+};
+let pendingRemoval: { type: Removal; cardId: string } | null = null;
 
 function buildConfirmDialogHtml(): string {
     return `<div class="confirm-backdrop" id="confirm-backdrop" hidden>
         <div class="confirm-dialog">
-            <p class="confirm-message">Archive this card? It will be hidden from all lanes.</p>
+            <p class="confirm-message" id="confirm-message"></p>
             <div class="confirm-actions">
                 <button class="btn-secondary" id="confirm-cancel">Cancel</button>
-                <button class="btn-primary confirm-archive-btn" id="confirm-archive">Archive</button>
+                <button class="btn-primary confirm-archive-btn" id="confirm-remove"></button>
             </div>
         </div>
     </div>`;
 }
 
-function showArchiveConfirm(cardId: string): void { confirmCardId = cardId; document.getElementById('confirm-backdrop')?.removeAttribute('hidden'); }
-function hideArchiveConfirm(): void { confirmCardId = null; document.getElementById('confirm-backdrop')?.setAttribute('hidden', ''); }
-function confirmArchive(): void { if (confirmCardId) vscode.postMessage({ type: 'archiveCard', cardId: confirmCardId }); hideArchiveConfirm(); }
+/** Archiving and deleting a card both ask first. */
+function askBeforeRemoving(type: Removal, cardId: string): void {
+    pendingRemoval = { type, cardId };
+    showRemoveConfirm();
+}
+/** Show the question that is open, also after the board was drawn again. */
+function showRemoveConfirm(): void {
+    if (!pendingRemoval) { return; }
+    const { message, button } = REMOVALS[pendingRemoval.type];
+    document.getElementById('confirm-message')!.textContent = message;
+    document.getElementById('confirm-remove')!.textContent = button;
+    document.getElementById('confirm-backdrop')?.removeAttribute('hidden');
+}
+function hideRemoveConfirm(): void { pendingRemoval = null; document.getElementById('confirm-backdrop')?.setAttribute('hidden', ''); }
+function confirmRemove(): void { if (pendingRemoval) { vscode.postMessage(pendingRemoval); } hideRemoveConfirm(); }
 
 // ── Autocomplete ─────────────────────────────────────────────────────────────
 

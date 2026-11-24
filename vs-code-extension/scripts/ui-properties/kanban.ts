@@ -22,7 +22,7 @@ type Host = { state: { boardSlug: string; cards: HostCard[]; config: { lanes: st
 const leftovers = extract((state) => /\bundefined\b|\[object Object\]|\bNaN\b|Invalid Date/.test(state.document.body?.innerText ?? ''));
 export const noProgramLeftoversShown = always(() => !leftovers.current);
 
-/** Which dialogs are open: the card dialog, its "discard changes?" question, the archive question. */
+/** Which dialogs are open: the card dialog, its "discard changes?" question, the archive-or-delete question. */
 const dialogs = extract((state) => {
     const open = (id: string) => {
         const el = state.document.getElementById(id);

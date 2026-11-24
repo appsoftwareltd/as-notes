@@ -89,15 +89,44 @@ test.describe('kanban webview', () => {
         await open(page);
         await laneCards(page, 'done').first().hover();
         await laneCards(page, 'done').first().locator('.card-archive').click();
-        // Archiving asks first; deleting does not
-        await page.locator('#confirm-archive').click();
+        await expect(page.locator('#confirm-message')).toContainText('Archive this card?');
+        await page.locator('#confirm-remove').click();
         await expect(laneCards(page, 'done')).toHaveCount(0);
+        // Deleting asks too, and Cancel and Escape keep the card
+        for (const keep of [() => page.locator('#confirm-cancel').click(), () => page.keyboard.press('Escape')]) {
+            await laneCards(page, 'todo').first().hover();
+            await laneCards(page, 'todo').first().locator('.card-delete').click();
+            await expect(page.locator('#confirm-message')).toContainText('Delete this card and its attachments?');
+            await keep();
+            await expect(page.locator('#confirm-backdrop')).toBeHidden();
+        }
+        expect((await sent(page)).map((m) => m.type)).not.toContain('deleteCard');
         await laneCards(page, 'todo').first().hover();
         await laneCards(page, 'todo').first().locator('.card-delete').click();
+        await page.locator('#confirm-remove').click();
         await expect(laneCards(page, 'todo')).toHaveCount(1);
         const types = (await sent(page)).map((m) => m.type);
         expect(types).toContain('archiveCard');
         expect(types).toContain('deleteCard');
+    });
+
+    test('keeps the delete question and what is typed in a card when the board changes elsewhere', async ({ page }) => {
+        const elsewhere = () => page.evaluate(() => (window as unknown as { __host: { externalChange(): void } }).__host.externalChange());
+        await open(page);
+        await laneCards(page, 'todo').first().hover();
+        await laneCards(page, 'todo').first().locator('.card-delete').click();
+        await elsewhere();
+        await expect(page.locator('.card', { hasText: 'Added elsewhere' })).toHaveCount(1);
+        await expect(page.locator('#confirm-message')).toContainText('Delete this card');
+        await page.locator('#confirm-cancel').click();
+
+        await laneCards(page, 'todo').first().click();
+        await page.locator('#modal-description').fill('Typed and not saved');
+        await page.locator('#modal-assignee').fill('');
+        await elsewhere();
+        await expect(page.locator('.card', { hasText: 'Added elsewhere' })).toHaveCount(2);
+        await expect(page.locator('#modal-description')).toHaveValue('Typed and not saved');
+        await expect(page.locator('#modal-assignee')).toHaveValue('');
     });
 
     test('a theme switch keeps the board readable in light and dark', async ({ page }) => {
