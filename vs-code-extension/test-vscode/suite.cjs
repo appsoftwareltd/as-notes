@@ -94,21 +94,26 @@ const knownBugs = [
         await vscode.workspace.applyEdit(remove);
         await sleep(1500);
         assert.ok(!fs.existsSync(target.fsPath), 'the file is gone from disk');
+        // The completion list is cached: another file's arrival makes it read the index again
+        const other = new vscode.WorkspaceEdit();
+        other.createFile(uri('Later note.md'), { contents: Buffer.from('# Later note\n') });
+        await vscode.workspace.applyEdit(other);
+        await until('completion lists Later note', async () => (await completionLabels()).some((l) => l.includes('Later note')));
         const labels = await completionLabels();
         assert.ok(labels.some((l) => l.includes('Short lived')), 'the deleted page is still offered (the bug)');
     }],
 ];
 
 exports.run = async function run() {
-    const failures = [];
+    const results = [];
     for (const [name, test] of [...tests, ...knownBugs]) {
         try {
             await test();
-            console.log(`ok    ${name}`);
+            results.push({ name });
         } catch (err) {
-            console.log(`FAIL  ${name}: ${err && err.message}`);
-            failures.push(name);
+            results.push({ name, error: String((err && err.message) || err) });
         }
     }
-    if (failures.length) throw new Error(`${failures.length} smoke test(s) failed`);
+    fs.writeFileSync(process.env.AS_NOTES_SMOKE_RESULTS, JSON.stringify(results));
+    if (results.some((r) => r.error)) throw new Error('smoke tests failed');
 };
