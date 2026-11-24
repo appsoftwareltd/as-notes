@@ -170,6 +170,10 @@
         color: var(--vscode-descriptionForeground);
     }
 
+    .page-filter-clear[hidden] {
+        display: none;
+    }
+
     .page-filter-clear:hover {
         background-color: var(--vscode-list-hoverBackground);
         color: var(--vscode-foreground);

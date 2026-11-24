@@ -17,11 +17,7 @@ function watchErrors(page: Page): string[] {
 }
 
 test.describe('tasks view', () => {
-    // Bug (minor): the toolbar HTML gives the page filter's clear button style="display:none".
-    // The panel's Content-Security-Policy (TaskPanelProvider: style-src without 'unsafe-inline')
-    // blocks style attributes, so every render logs a CSP violation in the webview console.
-    // The button still hides, because refreshTaskList sets element.style, which CSP allows.
-    test.fail('draws the toolbar without a Content-Security-Policy violation', async ({ page }) => {
+    test('draws the toolbar without a Content-Security-Policy violation', async ({ page }) => {
         const errors = watchErrors(page);
         await page.goto('/test-webview/tasks.html');
         await expect(page.getByText('Order seeds')).toBeVisible();
@@ -38,15 +34,19 @@ test.describe('tasks view', () => {
         await page.locator('label.toggle-switch', { has: page.locator('#chk-todo-only') }).click();
         await expect(page.locator('#chk-todo-only')).not.toBeChecked();
         await expect(page.getByText('Call the supplier')).toBeVisible();
-        // The known CSP violation is pinned by the test above
-        expect(errors.filter((e) => !/Content.Security.Policy.*(style-src-attr|inline style)|inline style violates/i.test(e))).toEqual([]);
+        expect(errors).toEqual([]);
     });
 
     test('filters by page name', async ({ page }) => {
         await page.goto('/test-webview/tasks.html');
+        const clear = page.locator('#btn-page-filter-clear');
+        await expect(clear).toBeHidden();
         await page.locator('#page-filter').fill('reading');
         await expect(page.getByText('Finish chapter 3')).toBeVisible();
         await expect(page.getByText('Order seeds')).toHaveCount(0);
+        await clear.click();
+        await expect(page.getByText('Order seeds')).toBeVisible();
+        await expect(clear).toBeHidden();
     });
 
     test('ticking a task tells the provider which line to toggle', async ({ page }) => {

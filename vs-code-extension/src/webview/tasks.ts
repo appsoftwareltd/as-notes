@@ -369,7 +369,7 @@ function refreshTaskList(): void {
 
     // Update clear-button visibility without rebuilding toolbar
     const clearBtn = document.getElementById('btn-page-filter-clear') as HTMLButtonElement | null;
-    if (clearBtn) { clearBtn.style.display = pageFilter ? '' : 'none'; }
+    if (clearBtn) { clearBtn.hidden = !pageFilter; }
 
     attachTaskHandlers();
 }
@@ -409,7 +409,7 @@ function render(): void {
                     <input type="text" id="page-filter" class="page-filter-input"
                            placeholder="Filter by page…">
                     <button class="page-filter-clear" id="btn-page-filter-clear"
-                            title="Clear filter" style="display:none">&#x2715;</button>
+                            title="Clear filter" hidden>&#x2715;</button>
                 </div>
             </div>
         </div>

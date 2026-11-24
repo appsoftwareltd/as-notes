@@ -99,9 +99,9 @@ What each field does:
 
 ### Layouts and theming
 
-The blog layout wraps each post in an `<article class="blog-post">` element with date display, table of contents, and navigation. The layout template lives in [asnotes-publish.layouts.blog/blog.html](asnotes-publish.layouts.blog/blog.html) and uses template tokens like `{{content}}`, `{{nav}}`, `{{date}}`, and `{{header}}` that the converter replaces at build time.
+The blog layout wraps each post in an `<article class="blog-post">` element with date display, table of contents, and navigation. The layout template lives in [asnotes-publish.layouts.blog/blog.html](https://github.com/appsoftwareltd/as-notes/blob/main/docs-src/asnotes-publish.layouts.blog/blog.html) and uses template tokens like `{{content}}`, `{{nav}}`, `{{date}}`, and `{{header}}` that the converter replaces at build time.
 
-Header and footer partials in [asnotes-publish.includes.blog/](asnotes-publish.includes.blog/) inject consistent branding across every page. The dark theme CSS in [asnotes-publish.themes.blog/dark.css](asnotes-publish.themes.blog/dark.css) provides all the styling.
+Header and footer partials in [asnotes-publish.includes.blog/](https://github.com/appsoftwareltd/as-notes/tree/main/docs-src/asnotes-publish.includes.blog) inject consistent branding across every page. The dark theme CSS in [asnotes-publish.themes.blog/default.css](https://github.com/appsoftwareltd/as-notes/blob/main/docs-src/asnotes-publish.themes.blog/default.css) provides all the styling.
 
 All of these are plain, editable files. No abstractions, no config API — change the HTML and CSS directly.
 

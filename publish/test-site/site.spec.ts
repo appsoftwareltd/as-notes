@@ -6,19 +6,14 @@
  * Requests that leave the machine (the Mermaid CDN, embeds) are answered with an empty
  * response, so the tests do not depend on the network.
  */
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
 const SITES = [
-    { name: 'docs', origin: 'http://127.0.0.1:5292', knownBroken: [] as string[] },
-    {
-        name: 'blog',
-        origin: 'http://127.0.0.1:5293',
-        // Bug (content): "AS Notes - A Static Site Generator in your Markdown Knowledgebase" links
-        // to the publisher's own source folders by relative path ([asnotes-publish.layouts.blog/
-        // blog.html](...) and the folder listing beside it). They exist in the repository, not on
-        // the published blog, so readers get 404s. The test fails when they are fixed: empty this.
-        knownBroken: ['/asnotes-publish.includes.blog/ (404)', '/asnotes-publish.layouts.blog/blog.html (404)', '/asnotes-publish.themes.blog/dark.css (404)'],
-    },
+    { name: 'docs', origin: 'http://127.0.0.1:5292' },
+    { name: 'blog', origin: 'http://127.0.0.1:5293' },
 ];
 
 async function stayLocal(page: Page) {
@@ -58,7 +53,20 @@ for (const site of SITES) {
         test('every link leads to a page or file that exists', async ({ page }) => {
             const { pages, broken } = await crawl(page, site.origin);
             expect(pages.length).toBeGreaterThan(3);
-            expect(broken.sort()).toEqual(site.knownBroken);
+            expect(broken).toEqual([]);
+        });
+
+        test('every link to a file in this repository on GitHub names one that exists', async ({ page }) => {
+            const repository = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+            const missing: string[] = [];
+            const { pages } = await crawl(page, site.origin);
+            for (const path of pages) {
+                const html = await (await page.request.get(site.origin + path)).text();
+                for (const [, file] of html.matchAll(/href="https:\/\/github\.com\/appsoftwareltd\/as-notes\/(?:blob|tree)\/main\/([^"#?]+)/g)) {
+                    if (!existsSync(join(repository, decodeURIComponent(file!)))) missing.push(`${path}: ${file}`);
+                }
+            }
+            expect(missing).toEqual([]);
         });
 
         test('every page loads with a title, no page errors and no unresolved wikilink outside code', async ({ page }) => {
