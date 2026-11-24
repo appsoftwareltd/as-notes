@@ -32,9 +32,11 @@
         tasks,
         entries,
         journalDates,
+        toggled: {},
         send(type, payload) { post({ type, ...payload }); },
         handle(m) {
             if (view === 'tasks' && m.type === 'toggleTask') {
+                this.toggled[`${m.pagePath}:${m.line}`] = Date.now();
                 const t = this.tasks.find((x) => x.pagePath === m.pagePath && x.line === m.line);
                 if (t) { t.done = !t.done; t.completionDate = t.done ? iso(today) : null; }
                 this.send('update', { tasks: this.tasks });
@@ -44,6 +46,8 @@
     };
 
     window.__INITIAL_FILTER_STATE__ = undefined;
+    window.__cspViolation = null;
+    document.addEventListener('securitypolicyviolation', (e) => { if (!e.blockedURI.startsWith('data')) window.__cspViolation = `${e.violatedDirective} ${e.blockedURI}`; });
     window.__sent = [];
     window.__host = host;
     window.acquireVsCodeApi = () => ({

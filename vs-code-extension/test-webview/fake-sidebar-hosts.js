@@ -54,6 +54,8 @@
         },
     };
     const host = { 'safe-locked': locked, 'kanban-sidebar': sidebar, backlinks }[name];
+    window.__cspViolation = null;
+    document.addEventListener('securitypolicyviolation', (e) => { if (!e.blockedURI.startsWith('data')) window.__cspViolation = `${e.violatedDirective} ${e.blockedURI}`; });
     window.__sent = [];
     window.__host = host;
     let saved = null;
