@@ -9,7 +9,20 @@ let state: SidebarState = { boardSlug: '', boardName: '', laneSummary: [], board
 
 window.addEventListener('message', (event: MessageEvent) => {
     const msg = event.data as { type: string; state?: SidebarState };
-    if (msg.type === 'stateUpdate' && msg.state) { state = msg.state; render(); }
+    if (msg.type === 'stateUpdate' && msg.state) {
+        // A card that changed elsewhere draws the view again: keep what is being typed
+        const typing = document.getElementById('board-switcher-input') as HTMLInputElement | null;
+        const { value = '', selectionStart = null } = typing ?? {};
+        const focused = typing !== null && document.activeElement === typing;
+        const sameBoard = msg.state.boardSlug === state.boardSlug;
+        state = msg.state;
+        render();
+        const input = document.getElementById('board-switcher-input') as HTMLInputElement | null;
+        if (input && sameBoard) {
+            input.value = value;
+            if (focused) { input.focus(); input.setSelectionRange(selectionStart, selectionStart); }
+        }
+    }
 });
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -45,7 +58,9 @@ function handleFocusCapture(e: FocusEvent): void {
 
 function handleBlurCapture(e: FocusEvent): void {
     const t = e.target as HTMLElement;
-    if (t.id === 'board-switcher-input') setTimeout(hideBoardDropdown, 150);
+    if (t.id === 'board-switcher-input') {
+        setTimeout(() => { if (document.activeElement?.id !== 'board-switcher-input') { hideBoardDropdown(); } }, 150);
+    }
 }
 
 let acIndex = -1;

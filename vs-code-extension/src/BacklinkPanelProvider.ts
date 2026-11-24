@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { IndexService, type BacklinkChainGroup, type BacklinkChainInstance, type PageRow } from './IndexService.js';
 import { getActiveLogger, formatLogError, type LogService } from './LogService.js';
+import { randomBytes } from 'crypto';
 import * as path from 'path';
 import { toNotesRelativePath } from './NotesRootService.js';
 
@@ -53,6 +54,8 @@ export class BacklinkPanelProvider implements vscode.Disposable {
         private indexService: IndexService,
         private workspaceRoot: vscode.Uri,
         private logger?: LogService,
+        /** Where the extension is installed: the panel's icons are read from its dist/webview folder. */
+        private extensionUri?: vscode.Uri,
     ) {
         this.groupByChain = vscode.workspace.getConfiguration('as-notes').get<boolean>('backlinkGroupByChain', false);
         this.wrapContext = vscode.workspace.getConfiguration('as-notes').get<boolean>('backlinkWrapContext', false);
@@ -302,10 +305,10 @@ export class BacklinkPanelProvider implements vscode.Disposable {
 
         return sortedPages.map(({ page, instances }) => {
             const pageTitle = escapeHtml(page.title || page.filename.replace(/\.md$/, ''));
-            const pagePath = escapeAttr(page.path);
+            const pagePath = escapeHtml(page.path);
             const instancesHtml = instances.map(instance => this.renderFlatChainInstance(instance)).join('');
             return `<div class="flat-page-group">
-                <div class="instance-source" onclick="navigate('${pagePath}', 0)">
+                <div class="instance-source" data-navigate="${pagePath}" data-line="0">
                     <span class="source-title">${pageTitle}</span>
                 </div>
                 ${instancesHtml}
@@ -314,11 +317,11 @@ export class BacklinkPanelProvider implements vscode.Disposable {
     }
 
     private renderFlatChainInstance(instance: BacklinkChainInstance): string {
-        const pagePath = escapeAttr(instance.sourcePage.path);
+        const pagePath = escapeHtml(instance.sourcePage.path);
 
         const chainLinksHtml = instance.chain.map(link => {
             const lineNum = link.line + 1;
-            return `<span class="instance-link" onclick="event.stopPropagation(); navigate('${pagePath}', ${link.line})">[[${escapeHtml(link.pageName)}]] <span class="line-ref">L${lineNum}</span></span>`;
+            return `<span class="instance-link" data-navigate="${pagePath}" data-line="${link.line}">[[${escapeHtml(link.pageName)}]] <span class="line-ref">L${lineNum}</span></span>`;
         }).join('<span class="chain-arrow">\u2009\u2192\u2009</span>');
 
         const lastLink = instance.chain[instance.chain.length - 1];
@@ -344,7 +347,7 @@ export class BacklinkPanelProvider implements vscode.Disposable {
                     const before = escapeHtml(trimmed.substring(0, startCol));
                     const highlight = escapeHtml(trimmed.substring(startCol, endCol));
                     const after = escapeHtml(trimmed.substring(endCol));
-                    return `${before}<span class="context-highlight" onclick="event.stopPropagation(); navigate('${pagePath}', ${lastLink.line})">${highlight}</span>${after}`;
+                    return `${before}<span class="context-highlight" data-navigate="${pagePath}" data-line="${lastLink.line}">${highlight}</span>${after}`;
                 }
                 return escapeHtml(trimmed);
             }).join('\n');
@@ -363,19 +366,20 @@ export class BacklinkPanelProvider implements vscode.Disposable {
             .join('<span class="chain-arrow">\u2009\u2192\u2009</span>');
 
         const count = group.instances.length;
-        const groupId = group.patternKey.replace(/[^a-zA-Z0-9]/g, '_');
+        // One id for each pattern: every character that cannot stand in an id is written as its code
+        const groupId = group.patternKey.replace(/[^a-zA-Z0-9]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`);
 
         const instancesHtml = group.instances
             .map(instance => this.renderChainInstance(instance))
             .join('');
 
         return `<div class="chain-group">
-            <div class="chain-group-header" onclick="toggleGroup('${escapeAttr(groupId)}')">
-                <span class="group-chevron codicon codicon-chevron-down" id="chevron-${escapeAttr(groupId)}"></span>
+            <div class="chain-group-header" data-toggle-group="${groupId}">
+                <span class="group-chevron codicon codicon-chevron-down" id="chevron-${groupId}"></span>
                 <span class="chain-pattern">${patternHtml}</span>
                 <span class="group-count">${count}</span>
             </div>
-            <div class="chain-group-body" id="group-${escapeAttr(groupId)}">
+            <div class="chain-group-body" id="group-${groupId}">
                 ${instancesHtml}
             </div>
         </div>`;
@@ -385,11 +389,11 @@ export class BacklinkPanelProvider implements vscode.Disposable {
         const pageTitle = escapeHtml(
             instance.sourcePage.title || instance.sourcePage.filename.replace(/\.md$/, ''),
         );
-        const pagePath = escapeAttr(instance.sourcePage.path);
+        const pagePath = escapeHtml(instance.sourcePage.path);
 
         const chainLinksHtml = instance.chain.map(link => {
             const lineNum = link.line + 1; // 1-based for display
-            return `<span class="instance-link" onclick="event.stopPropagation(); navigate('${pagePath}', ${link.line})">[[${escapeHtml(link.pageName)}]] <span class="line-ref">L${lineNum}</span></span>`;
+            return `<span class="instance-link" data-navigate="${pagePath}" data-line="${link.line}">[[${escapeHtml(link.pageName)}]] <span class="line-ref">L${lineNum}</span></span>`;
         }).join('<span class="chain-arrow">\u2009\u2192\u2009</span>');
 
         // Context from the last link in the chain (the target link)
@@ -421,7 +425,7 @@ export class BacklinkPanelProvider implements vscode.Disposable {
                     const before = escapeHtml(trimmed.substring(0, startCol));
                     const highlight = escapeHtml(trimmed.substring(startCol, endCol));
                     const after = escapeHtml(trimmed.substring(endCol));
-                    return `${before}<span class="context-highlight" onclick="event.stopPropagation(); navigate('${pagePath}', ${lastLink.line})">${highlight}</span>${after}`;
+                    return `${before}<span class="context-highlight" data-navigate="${pagePath}" data-line="${lastLink.line}">${highlight}</span>${after}`;
                 }
                 return escapeHtml(trimmed);
             }).join('\n');
@@ -429,7 +433,7 @@ export class BacklinkPanelProvider implements vscode.Disposable {
         }
 
         return `<div class="chain-instance">
-            <div class="instance-source" onclick="navigate('${pagePath}', 0)">
+            <div class="instance-source" data-navigate="${pagePath}" data-line="0">
                 <span class="source-title">${pageTitle}</span>
             </div>
             <div class="instance-chain">${chainLinksHtml}</div>
@@ -470,8 +474,13 @@ export class BacklinkPanelProvider implements vscode.Disposable {
     private buildHtml(pageTitle: string, originPagePath: string | null, bodyContent: string): string {
         const groupByChain = this.groupByChain;
         const wrapContext = this.wrapContext;
+        const nonce = randomBytes(16).toString('hex');
+        const cspSource = this.panel?.webview.cspSource ?? '';
+        const iconsUri = this.extensionUri && this.panel?.webview.asWebviewUri(
+            vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'codicon.css'),
+        );
         const originLink = originPagePath
-            ? `<div class="origin-link" onclick="navigate('${escapeAttr(originPagePath)}', 0)">
+            ? `<div class="origin-link" data-navigate="${escapeHtml(originPagePath)}" data-line="0">
                     <span class="codicon codicon-arrow-left"></span>
                     <span>Backlinks for: ${escapeHtml(pageTitle)}</span>
                 </div>`
@@ -482,8 +491,11 @@ export class BacklinkPanelProvider implements vscode.Disposable {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; font-src ${cspSource}; script-src 'nonce-${nonce}';">
+    ${iconsUri ? `<link rel="stylesheet" href="${iconsUri}">` : ''}
     <title>Backlinks</title>
-    <style>
+    <style nonce="${nonce}">
         /* Reset */
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -789,18 +801,18 @@ export class BacklinkPanelProvider implements vscode.Disposable {
     <div class="page-header">
         <h1>Backlinks: ${escapeHtml(pageTitle)}</h1>
         <div class="toggle-group-mode">
-            <span class="toggle-segment ${wrapContext ? '' : 'active'}" onclick="${wrapContext ? 'toggleContextWrap()' : ''}">Compact</span>
-            <span class="toggle-segment ${wrapContext ? 'active' : ''}" onclick="${wrapContext ? '' : 'toggleContextWrap()'}">Wrap</span>
+            <span class="toggle-segment ${wrapContext ? '' : 'active'}" ${wrapContext ? 'data-action="toggleContextWrap"' : ''}>Compact</span>
+            <span class="toggle-segment ${wrapContext ? 'active' : ''}" ${wrapContext ? '' : 'data-action="toggleContextWrap"'}>Wrap</span>
         </div>
         <div class="toggle-group-mode">
-            <span class="toggle-segment ${groupByChain ? '' : 'active'}" onclick="${groupByChain ? 'toggleGroupMode()' : ''}">Flat</span>
-            <span class="toggle-segment ${groupByChain ? 'active' : ''}" onclick="${groupByChain ? '' : 'toggleGroupMode()'}">Grouped</span>
+            <span class="toggle-segment ${groupByChain ? '' : 'active'}" ${groupByChain ? 'data-action="toggleGroupMode"' : ''}>Flat</span>
+            <span class="toggle-segment ${groupByChain ? 'active' : ''}" ${groupByChain ? '' : 'data-action="toggleGroupMode"'}>Grouped</span>
         </div>
     </div>
     ${originLink}
     ${bodyContent}
 
-    <script>
+    <script nonce="${nonce}">
         const vscode = acquireVsCodeApi();
         let currentGroupByChain = ${groupByChain};
         let currentWrapContext = ${wrapContext};
@@ -875,6 +887,20 @@ export class BacklinkPanelProvider implements vscode.Disposable {
             }
         }
 
+        // One delegated listener: page names and paths are only ever data, never code
+        const actions = { toggleGroupMode, toggleContextWrap };
+        document.addEventListener('click', (event) => {
+            const target = event.target.closest('[data-navigate], [data-toggle-group], [data-action]');
+            if (!target) { return; }
+            if (target.dataset.navigate !== undefined) {
+                navigate(target.dataset.navigate, Number(target.dataset.line));
+            } else if (target.dataset.toggleGroup !== undefined) {
+                toggleGroup(target.dataset.toggleGroup);
+            } else {
+                actions[target.dataset.action]();
+            }
+        });
+
         // Debounced scroll save
         let scrollTimer;
         window.addEventListener('scroll', () => {
@@ -899,13 +925,6 @@ function escapeHtml(text: string): string {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
-}
-
-function escapeAttr(text: string): string {
-    return text
-        .replace(/\\/g, '\\\\')
-        .replace(/'/g, "\\'")
-        .replace(/"/g, '&quot;');
 }
 
 function isMarkdownUri(uri: vscode.Uri): boolean {

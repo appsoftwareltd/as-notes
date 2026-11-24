@@ -106,3 +106,54 @@ test.describe('calendar view', () => {
         await expect(title).toHaveText(start);
     });
 });
+
+test.describe('search view, while the index changes', () => {
+    type Host = { __host: { send(type: string, payload: unknown): void; entries: unknown[] } };
+    const update = (page: Page) => page.evaluate(() => { const { __host: h } = window as unknown as Host; h.send('update', { entries: h.entries }); });
+
+    test('does not open the list again after it was closed', async ({ page }) => {
+        await page.goto('/test-webview/search.html');
+        const input = page.locator('#search-input');
+        await input.fill('garden');
+        await expect(page.locator('#dropdown')).toBeVisible();
+        await input.press('Escape');
+        await expect(page.locator('#dropdown')).toBeHidden();
+        await update(page);
+        await page.waitForTimeout(100);
+        await expect(page.locator('#dropdown')).toBeHidden();
+    });
+
+    test('keeps the list open when focus comes straight back', async ({ page }) => {
+        await page.goto('/test-webview/search.html');
+        const input = page.locator('#search-input');
+        await input.fill('garden');
+        await input.blur();
+        await input.focus();
+        await page.waitForTimeout(300);
+        await expect(page.locator('#dropdown')).toBeVisible();
+    });
+
+    test('keeps the highlighted entry when others are added before it', async ({ page }) => {
+        await page.goto('/test-webview/search.html');
+        const input = page.locator('#search-input');
+        await input.fill('a');
+        await input.press('ArrowDown');
+        await input.press('ArrowDown');
+        const chosen = await page.locator('.dropdown-item-active .entry-label').innerText();
+        await page.evaluate(() => { const { __host: h } = window as unknown as Host; h.entries.unshift({ label: 'A new page', detail: '', pagePath: 'A new page.md', pageFileName: 'A new page', kind: 'page' }); });
+        await update(page);
+        await expect(page.locator('.dropdown-item').first()).toContainText('A new page');
+        await expect(page.locator('.dropdown-item-active .entry-label')).toHaveText(chosen);
+    });
+
+    test('lets go of a chosen page that is gone', async ({ page }) => {
+        await page.goto('/test-webview/search.html');
+        await page.locator('#search-input').fill('reading');
+        await page.locator('#search-input').press('ArrowDown');
+        await page.locator('.dropdown-item').first().dispatchEvent('mousedown');
+        await expect(page.locator('#goto-btn')).toBeEnabled();
+        await page.evaluate(() => { const { __host: h } = window as unknown as Host; h.entries.length = 1; });
+        await update(page);
+        await expect(page.locator('#goto-btn')).toBeDisabled();
+    });
+});

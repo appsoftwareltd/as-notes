@@ -434,11 +434,20 @@ app.addEventListener('click', (e) => {
 window.addEventListener('message', (event) => {
     const msg = event.data;
     switch (msg.type) {
-        case 'entry':
+        case 'entry': {
+            // An authenticator key is typed before it is set: the other fields reach the host as
+            // they are typed, this one is only here
+            const keyInput = document.getElementById('authkey-input') as HTMLInputElement | null;
+            const typedKey = keyInput && state && keyInput.value !== state.authenticatorKey ? keyInput.value : null;
+            const previousKey = state?.authenticatorKey;
             state = msg.view as EntryView;
             dirty = Boolean(msg.dirty);
             render();
+            if (typedKey !== null && state.authenticatorKey === previousKey) {
+                setValue('#authkey-input', typedKey);
+            }
             break;
+        }
         case 'dirty':
             dirty = Boolean(msg.dirty);
             applySaveState();

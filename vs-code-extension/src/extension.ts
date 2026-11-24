@@ -1755,7 +1755,7 @@ async function enterFullMode(
     vscode.commands.executeCommand('setContext', 'as-notes.fullMode', true);
 
     // Backlink panel
-    backlinkPanelProvider = new BacklinkPanelProvider(indexService, nrUri, logService);
+    backlinkPanelProvider = new BacklinkPanelProvider(indexService, nrUri, logService, context.extensionUri);
     fullModeDisposables.push(backlinkPanelProvider);
 
     fullModeDisposables.push(

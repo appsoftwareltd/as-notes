@@ -17,6 +17,7 @@ let allEntries: SearchEntry[] = [];
 let filteredEntries: SearchEntry[] = [];
 let activeIndex = -1;
 let selectedEntry: SearchEntry | null = null;
+let blurTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -205,7 +206,7 @@ function attachHandlers(): void {
 
     input.addEventListener('blur', () => {
         // Delay to allow mousedown on dropdown items to fire first
-        setTimeout(() => {
+        blurTimer = setTimeout(() => {
             filteredEntries = [];
             activeIndex = -1;
             renderDropdown();
@@ -213,6 +214,7 @@ function attachHandlers(): void {
     });
 
     input.addEventListener('focus', () => {
+        clearTimeout(blurTimer);
         const query = input.value.trim();
         if (query && filteredEntries.length === 0) {
             filteredEntries = filterEntries(query);
@@ -233,17 +235,25 @@ window.addEventListener('message', e => {
     const msg = e.data;
     if (msg.type === 'update') {
         allEntries = msg.entries as SearchEntry[];
-        // Re-filter if input has text
+        // A chosen entry may have been renamed or deleted
+        if (selectedEntry) {
+            selectedEntry = allEntries.find(e => isSameEntry(e, selectedEntry!)) ?? null;
+            updateGoButton();
+        }
+        // Filter an open list again and keep its highlight. A closed list stays closed.
         const input = document.getElementById('search-input') as HTMLInputElement | null;
-        if (input) {
-            const query = input.value.trim();
-            if (query) {
-                filteredEntries = filterEntries(query);
-                renderDropdown();
-            }
+        if (input && filteredEntries.length > 0) {
+            const active = filteredEntries[activeIndex];
+            filteredEntries = filterEntries(input.value.trim());
+            activeIndex = active ? filteredEntries.findIndex(e => isSameEntry(e, active)) : -1;
+            renderDropdown();
         }
     }
 });
+
+function isSameEntry(a: SearchEntry, b: SearchEntry): boolean {
+    return a.kind === b.kind && a.label === b.label && a.pagePath === b.pagePath;
+}
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 

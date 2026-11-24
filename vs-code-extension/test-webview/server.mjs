@@ -6,8 +6,11 @@
  *   node test-webview/server.mjs [port]     (default 5290)
  *
  * Run `npm run build` first: the harness loads the same dist/webview/*.js and *.css files the
- * extension gives VS Code.
+ * extension gives VS Code. The pages under /test-webview/provider/ are the HTML of the
+ * extension's own providers (render-providers.ts), with a fake host added.
  */
+import { createRequire } from 'node:module';
+import * as esbuild from 'esbuild';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, dirname } from 'node:path';
@@ -15,11 +18,45 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.argv[2] ?? 5290);
+const require = createRequire(import.meta.url);
+
+// The providers, with a stand-in for VS Code
+const bundle = join(root, 'node_modules', '.cache', 'as-notes-webview', 'providers.cjs');
+await esbuild.build({
+    entryPoints: [join(root, 'test-webview', 'render-providers.ts')],
+    outfile: bundle,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    alias: { vscode: join(root, 'test-webview', 'vscode-stub.ts') },
+    external: ['sql.js'],
+    logLevel: 'error',
+});
+const { render } = require(bundle);
+
+/** A provider's page with the theme and its fake host, under the provider's own CSP. */
+let lastRender = Promise.resolve();
+async function providerPage(name, query) {
+    // One at a time: the providers share the stand-in's one webview
+    const rendered = lastRender.then(() => render(name, query));
+    lastRender = rendered.catch(() => undefined);
+    const html = await rendered;
+    if (html === null) return null;
+    const host = name === 'safe' ? 'fake-safe-host.js' : 'fake-sidebar-hosts.js';
+    const nonce = /script-src 'nonce-([^']+)'/.exec(html)?.[1];
+    return html.replace('<head>', `<head><link rel="icon" href="data:,"><script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
+}
+
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.map': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 createServer(async (req, res) => {
     const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
     if (path === '/health') return res.writeHead(200).end('ok');
+    const provider = /^\/test-webview\/provider\/([a-z-]+)\.html$/.exec(path)?.[1];
+    if (provider) {
+        const page = await providerPage(provider, new URL(req.url, 'http://x').searchParams).catch((err) => { console.error(err); return null; });
+        return page === null ? res.writeHead(404).end('not found') : res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page);
+    }
     // Only the harness and the built webview files are served
     if (!path.startsWith('/test-webview/') && !path.startsWith('/dist/webview/')) return res.writeHead(404).end('not found');
     try {
