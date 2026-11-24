@@ -17,26 +17,42 @@ export function isTableRow(line: string): boolean {
 }
 
 /**
- * Check whether a line is a markdown table separator row (`|---|---|`).
+ * Check whether a line has the form of a markdown table separator row (`|---|:--:|`). Only the
+ * second row of a table is its separator: a row of dashes further down is data.
  */
 export function isSeparatorRow(line: string): boolean {
     if (!isTableRow(line)) { return false; }
     const cells = parseTableRow(line);
-    return cells.every(c => /^-+$/.test(c.trim()));
+    return cells.every(c => /^:?-+:?$/.test(c));
+}
+
+/** The positions of the pipes that divide cells: every `|` but an escaped one (`\|`). */
+function findPipes(line: string): number[] {
+    const pipes: number[] = [];
+    for (let i = 0; i < line.length; i++) {
+        if (line[i] === '\\') { i++; } else if (line[i] === '|') { pipes.push(i); }
+    }
+    return pipes;
 }
 
 /**
  * Split a `|`-delimited table row into cell contents (trimmed).
- * Leading and trailing `|` are stripped.
+ * Leading and trailing `|` are stripped. An escaped pipe (`\|`) is part of its cell.
  *
  * `"| Foo | Bar |"` → `["Foo", "Bar"]`
  */
 export function parseTableRow(line: string): string[] {
     const trimmed = line.trim();
-    // Strip leading and trailing |
-    const inner = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
-    const stripped = inner.endsWith('|') ? inner.slice(0, -1) : inner;
-    return stripped.split('|').map(cell => cell.trim());
+    const pipes = findPipes(trimmed);
+    const from = pipes[0] === 0 ? 1 : 0;
+    const to = pipes.length > 0 && pipes.at(-1) === trimmed.length - 1 && trimmed.length > from ? trimmed.length - 1 : trimmed.length;
+    const cells: string[] = [];
+    let start = from;
+    for (const pipe of [...pipes.filter(p => p >= from && p < to), to]) {
+        cells.push(trimmed.slice(start, pipe).trim());
+        start = pipe + 1;
+    }
+    return cells;
 }
 
 /**
@@ -62,13 +78,10 @@ export function findTableBounds(lines: string[], lineIndex: number): { startLine
 
 /**
  * Determine which column (0-based) the cursor is in on a table row.
- * Counts `|` characters before `charIndex` to determine column position.
+ * Counts unescaped `|` characters before `charIndex` to determine column position.
  */
 export function findCursorColumn(line: string, charIndex: number): number {
-    let pipes = 0;
-    for (let i = 0; i < charIndex && i < line.length; i++) {
-        if (line[i] === '|') { pipes++; }
-    }
+    const pipes = findPipes(line).filter(position => position < charIndex).length;
     // First | is the leading pipe, so column = pipes - 1 (min 0)
     return Math.max(0, pipes - 1);
 }
@@ -88,10 +101,16 @@ export function buildRow(cells: string[], widths: number[]): string {
 }
 
 /**
- * Build a separator row from column widths.
+ * Build a separator row from column widths, and the alignment of each column where it has one
+ * (the colons at the ends of its separator cell: `:---`, `---:` or `:---:`).
  */
-export function buildSeparator(widths: number[]): string {
-    const parts = widths.map(w => '-'.repeat(w + 2));
+export function buildSeparator(widths: number[], alignments: string[] = []): string {
+    const parts = widths.map((w, i) => {
+        const cell = alignments[i] ?? '';
+        const left = cell.startsWith(':') ? ':' : '';
+        const right = cell.length > 1 && cell.endsWith(':') ? ':' : '';
+        return left + '-'.repeat(w + 2 - left.length - right.length) + right;
+    });
     return '|' + parts.join('|') + '|';
 }
 
@@ -150,40 +169,19 @@ export function addColumns(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    const colIndex = findCursorColumn(lines[cursorLine], cursorChar);
-    const newCellPad = ' ' + ''.padEnd(cellWidth) + ' ';
-    const newSepPad = '-'.repeat(cellWidth + 2);
-    const insertion = '|' + (newCellPad + '|').repeat(count);
-    const sepInsertion = '|' + (newSepPad + '|').repeat(count);
+    const table = parseTable(lines, bounds);
+    const colIndex = Math.min(findCursorColumn(lines[cursorLine], cursorChar), table.colCount - 1);
+    const insertion = (' ' + ''.padEnd(cellWidth) + ' |').repeat(count);
+    const sepInsertion = ('-'.repeat(cellWidth + 2) + '|').repeat(count);
 
     const newLines: string[] = [];
     for (let i = bounds.startLine; i <= bounds.endLine; i++) {
-        const line = lines[i];
-        const isSep = isSeparatorRow(line);
-        const ins = isSep ? sepInsertion : insertion;
-
-        // Find the position of the (colIndex+1)th pipe after the leading pipe
-        let pipeCount = 0;
-        let insertPos = -1;
-        for (let c = 0; c < line.length; c++) {
-            if (line[c] === '|') {
-                pipeCount++;
-                // colIndex 0 → insert after 2nd pipe, colIndex 1 → after 3rd, etc.
-                if (pipeCount === colIndex + 2) {
-                    insertPos = c + 1;
-                    break;
-                }
-            }
-        }
-
-        if (insertPos === -1) {
-            // Cursor is beyond the last column — append before trailing pipe
-            const trimmed = line.trimEnd();
-            const lastPipe = trimmed.lastIndexOf('|');
-            newLines.push(trimmed.slice(0, lastPipe) + ins.slice(1) + '|');
-        } else {
-            newLines.push(line.slice(0, insertPos) + ins.slice(1, -1) + '|' + line.slice(insertPos));
-        }
+        const isSep = i === table.separatorLine;
+        // A row may have fewer cells than the header: give it the ones it lacks
+        const missing = table.colCount - parseTableRow(lines[i]).length;
+        const line = lines[i].trimEnd() + (isSep ? '---|' : '  |').repeat(Math.max(0, missing));
+        const insertPos = findPipes(line)[colIndex + 1] + 1;
+        newLines.push(line.slice(0, insertPos) + (isSep ? sepInsertion : insertion) + line.slice(insertPos));
     }
 
     return { startLine: bounds.startLine, endLine: bounds.endLine, newText: newLines.join('\n') };
@@ -231,10 +229,9 @@ export function addRows(
 
     // If cursor is on the header or separator row, insert after the separator
     let insertLine = cursorLine;
-    if (bounds.startLine + 1 <= bounds.endLine && isSeparatorRow(lines[bounds.startLine + 1])) {
-        if (cursorLine <= bounds.startLine + 1) {
-            insertLine = bounds.startLine + 1;
-        }
+    const separatorLine = findSeparatorLine(lines, bounds);
+    if (cursorLine <= separatorLine) {
+        insertLine = separatorLine;
     }
 
     return { insertAfterLine: insertLine, newText: newRows.join('\n') };
@@ -259,48 +256,7 @@ export function formatTable(
     const bounds = findTableBounds(lines, lineIndex);
     if (!bounds) { return null; }
 
-    // Parse all rows
-    const parsedRows: string[][] = [];
-    let sepIndex = -1;
-    for (let i = bounds.startLine; i <= bounds.endLine; i++) {
-        if (isSeparatorRow(lines[i])) {
-            sepIndex = i - bounds.startLine;
-            parsedRows.push([]); // placeholder for separator
-        } else {
-            parsedRows.push(parseTableRow(lines[i]));
-        }
-    }
-
-    // Determine column count from the header (first row)
-    const colCount = parsedRows[0].length;
-    if (colCount === 0) { return null; }
-
-    // Calculate optimal widths
-    const widths: number[] = Array.from({ length: colCount }, () => minWidth);
-    for (const row of parsedRows) {
-        if (row.length === 0) { continue; } // separator placeholder
-        for (let c = 0; c < row.length && c < colCount; c++) {
-            widths[c] = Math.max(widths[c], row[c].length);
-        }
-    }
-
-    // Preserve original left indentation
-    const indent = getIndent(lines[bounds.startLine]);
-
-    // Rebuild table
-    const newLines: string[] = [];
-    for (let r = 0; r < parsedRows.length; r++) {
-        if (r === sepIndex) {
-            newLines.push(indent + buildSeparator(widths));
-        } else {
-            // Pad/truncate cells to match column count
-            const cells = parsedRows[r];
-            while (cells.length < colCount) { cells.push(''); }
-            newLines.push(indent + buildRow(cells.slice(0, colCount), widths));
-        }
-    }
-
-    return { startLine: bounds.startLine, endLine: bounds.endLine, newText: newLines.join('\n') };
+    return rebuildTable(lines, bounds, parseTable(lines, bounds), minWidth);
 }
 
 // ── Remove current row ─────────────────────────────────────────────────────
@@ -318,14 +274,8 @@ export function removeCurrentRow(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    // Determine header and separator indices
-    const headerLine = bounds.startLine;
-    const sepLine = (headerLine + 1 <= bounds.endLine && isSeparatorRow(lines[headerLine + 1]))
-        ? headerLine + 1
-        : -1;
-
     // Refuse to remove header or separator
-    if (cursorLine === headerLine || cursorLine === sepLine) { return null; }
+    if (cursorLine === bounds.startLine || cursorLine === findSeparatorLine(lines, bounds)) { return null; }
 
     const newLines: string[] = [];
     for (let i = bounds.startLine; i <= bounds.endLine; i++) {
@@ -353,12 +303,10 @@ export function removeCurrentColumn(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    const colIndex = findCursorColumn(lines[cursorLine], cursorChar);
-    const headerCells = parseTableRow(lines[bounds.startLine]);
-    const colCount = headerCells.length;
-
+    const { colCount } = parseTable(lines, bounds);
     if (colCount <= 1) { return null; }
-    if (colIndex >= colCount) { return null; }
+    // A cursor after the last pipe is in the last column
+    const colIndex = Math.min(findCursorColumn(lines[cursorLine], cursorChar), colCount - 1);
 
     return rebuildTableWithoutColumns(lines, bounds, [colIndex]);
 }
@@ -420,14 +368,16 @@ export function removeRowsBelow(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    if (cursorLine >= bounds.endLine) { return null; }
+    // From the header or the separator, the rows below are the data rows
+    const firstDataRow = getFirstDataRow(lines, bounds);
+    if (firstDataRow === -1) { return null; }
+    const removeStart = Math.max(cursorLine + 1, firstDataRow);
 
-    const maxRemovable = bounds.endLine - cursorLine;
+    const maxRemovable = bounds.endLine - removeStart + 1;
     const toRemove = Math.min(count, maxRemovable);
     if (toRemove <= 0) { return null; }
 
-    const removeStart = cursorLine + 1;
-    const removeEnd = cursorLine + toRemove;
+    const removeEnd = removeStart + toRemove - 1;
     const removeSet = new Set<number>();
     for (let i = removeStart; i <= removeEnd; i++) {
         removeSet.add(i);
@@ -460,8 +410,8 @@ export function removeColumnsRight(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    const colIndex = findCursorColumn(lines[cursorLine], cursorChar);
-    const colCount = parseTableRow(lines[bounds.startLine]).length;
+    const { colCount } = parseTable(lines, bounds);
+    const colIndex = Math.min(findCursorColumn(lines[cursorLine], cursorChar), colCount - 1);
 
     const maxRemovable = colCount - colIndex - 1;
     if (maxRemovable <= 0) { return null; }
@@ -493,7 +443,8 @@ export function removeColumnsLeft(
     const bounds = findTableBounds(lines, cursorLine);
     if (!bounds) { return null; }
 
-    const colIndex = findCursorColumn(lines[cursorLine], cursorChar);
+    const { colCount } = parseTable(lines, bounds);
+    const colIndex = Math.min(findCursorColumn(lines[cursorLine], cursorChar), colCount - 1);
     if (colIndex <= 0) { return null; }
 
     const toRemove = Math.min(count, colIndex);
@@ -508,65 +459,71 @@ export function removeColumnsLeft(
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
+interface TableBounds { startLine: number; endLine: number }
+
+interface ParsedTable {
+    /** The line of the separator, or -1. */
+    separatorLine: number;
+    /** The separator's cells: the alignment of each column. */
+    alignments: string[];
+    /** The cells of every row but the separator. */
+    rows: string[][];
+    /** The most cells any row has. A row may have more than the header. */
+    colCount: number;
+}
+
+/** The line of the separator, which can only be a table's second, or -1. */
+function findSeparatorLine(lines: string[], bounds: TableBounds): number {
+    const line = bounds.startLine + 1;
+    return line <= bounds.endLine && isSeparatorRow(lines[line]) ? line : -1;
+}
+
+function parseTable(lines: string[], bounds: TableBounds): ParsedTable {
+    const separatorLine = findSeparatorLine(lines, bounds);
+    const rows: string[][] = [];
+    for (let i = bounds.startLine; i <= bounds.endLine; i++) {
+        if (i !== separatorLine) { rows.push(parseTableRow(lines[i])); }
+    }
+    return {
+        separatorLine,
+        alignments: separatorLine === -1 ? [] : parseTableRow(lines[separatorLine]),
+        rows,
+        colCount: Math.max(...rows.map(r => r.length)),
+    };
+}
+
+/** The table written again with even column widths. Keeps the indentation and the alignments. */
+function rebuildTable(lines: string[], bounds: TableBounds, table: ParsedTable, minWidth: number): TableEdit {
+    const indent = getIndent(lines[bounds.startLine]);
+    const cells = table.rows.map(row => Array.from({ length: table.colCount }, (_, c) => row[c] ?? ''));
+    const widths = Array.from({ length: table.colCount }, (_, c) => Math.max(minWidth, ...cells.map(row => row[c].length)));
+    const newLines = cells.map(row => indent + buildRow(row, widths));
+    if (table.separatorLine !== -1) {
+        newLines.splice(1, 0, indent + buildSeparator(widths, table.alignments));
+    }
+    return { startLine: bounds.startLine, endLine: bounds.endLine, newText: newLines.join('\n') };
+}
+
 /**
  * Get the first data row index (after header and separator).
  */
-function getFirstDataRow(lines: string[], bounds: { startLine: number; endLine: number }): number {
-    let row = bounds.startLine + 1; // skip header
-    if (row <= bounds.endLine && isSeparatorRow(lines[row])) {
-        row++; // skip separator
-    }
+function getFirstDataRow(lines: string[], bounds: TableBounds): number {
+    const row = Math.max(bounds.startLine, findSeparatorLine(lines, bounds)) + 1;
     return row <= bounds.endLine ? row : -1;
 }
 
 /**
  * Rebuild a table with specified columns removed.
- * Preserves original left indentation.
  */
-function rebuildTableWithoutColumns(
-    lines: string[],
-    bounds: { startLine: number; endLine: number },
-    colsToRemove: number[],
-): TableEdit {
-    const removeSet = new Set(colsToRemove);
-    const indent = getIndent(lines[bounds.startLine]);
-
-    // Parse all rows and remove specified columns
-    const parsedRows: string[][] = [];
-    let sepIndex = -1;
-    for (let i = bounds.startLine; i <= bounds.endLine; i++) {
-        if (isSeparatorRow(lines[i])) {
-            sepIndex = i - bounds.startLine;
-            parsedRows.push([]); // placeholder
-        } else {
-            const cells = parseTableRow(lines[i]);
-            parsedRows.push(cells.filter((_, idx) => !removeSet.has(idx)));
-        }
-    }
-
-    // Determine new column count and widths
-    const colCount = parsedRows.find(r => r.length > 0)!.length;
-    const widths: number[] = Array.from({ length: colCount }, () => DEFAULT_CELL_WIDTH);
-    for (const row of parsedRows) {
-        if (row.length === 0) { continue; }
-        for (let c = 0; c < row.length && c < colCount; c++) {
-            widths[c] = Math.max(widths[c], row[c].length);
-        }
-    }
-
-    // Rebuild
-    const newLines: string[] = [];
-    for (let r = 0; r < parsedRows.length; r++) {
-        if (r === sepIndex) {
-            newLines.push(indent + buildSeparator(widths));
-        } else {
-            const cells = parsedRows[r];
-            while (cells.length < colCount) { cells.push(''); }
-            newLines.push(indent + buildRow(cells.slice(0, colCount), widths));
-        }
-    }
-
-    return { startLine: bounds.startLine, endLine: bounds.endLine, newText: newLines.join('\n') };
+function rebuildTableWithoutColumns(lines: string[], bounds: TableBounds, colsToRemove: number[]): TableEdit {
+    const table = parseTable(lines, bounds);
+    const keep = (cells: string[]) => cells.filter((_, c) => !colsToRemove.includes(c));
+    return rebuildTable(lines, bounds, {
+        ...table,
+        alignments: keep(table.alignments),
+        rows: table.rows.map(keep),
+        colCount: table.colCount - colsToRemove.length,
+    }, DEFAULT_CELL_WIDTH);
 }
 
 /**
