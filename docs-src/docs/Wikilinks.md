@@ -83,7 +83,7 @@ A page name reads best as ordinary words with spaces — `Project Ideas.md` rath
 | `Import & Export` | `Import and Export` | `&` is dropped from the published URL slug |
 | `Notes [Draft]` | `Notes Draft` | square brackets are the wikilink syntax |
 
-When publishing, the URL slug is built by lowercasing the filename, turning spaces and underscores into hyphens, and **discarding every other character**. Two names that differ only in punctuation therefore land on the same URL, and the later page overwrites the earlier one without warning: `Import & Export.md` and `Import Export.md` both publish as `import-export.html`.
+When publishing, the URL slug is built by lowercasing the filename, turning spaces and underscores into hyphens, and **discarding every other character**. When two names differ only in the characters that are dropped, each page still gets a file of its own: the name that needs no characters dropped keeps the plain URL, and the other's URL ends in a short code. `Import Export.md` publishes as `import-export.html` and `Import & Export.md` beside it as `import-export-` followed by eight letters and digits. A name with no letters a to z and no digits, such as `日記.md`, publishes as `page-` followed by the code.
 
 Put the punctuation you wanted back in the page's `# heading`, and in `title:` for a published page.
 

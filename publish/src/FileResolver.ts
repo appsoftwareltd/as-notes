@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { WikilinkResolverFn } from 'as-notes-common';
 
 export function slugify(name: string): string {
@@ -7,6 +8,11 @@ export function slugify(name: string): string {
         .replace(/[^a-z0-9-]/g, '')
         .replace(/-+/g, '-')
         .replace(/^-|-$/g, '');
+}
+
+/** The name with the differences slugify is meant to fold (case, spaces, underscores) folded, and nothing dropped. */
+function separatorsFolded(name: string): string {
+    return name.toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 
 export interface PageEntry {
@@ -27,26 +33,59 @@ export interface PageEntry {
  * Builds a case-insensitive lookup map from markdown filenames to HTML hrefs.
  * Resolves wikilink page names to relative `.html` links.
  * Tracks missing targets so placeholder pages can be generated.
+ *
+ * Every page has a file of its own. Pages whose names slugify to the same text share it out by
+ * a fixed order: the plain slug goes to the page that loses nothing by slugifying ("C" before
+ * "C++"), then to a page in `preferred` (the public ones), then by name. The others, and names
+ * with no ASCII letter or digit, get a slug that ends in a hash of the name, which does not
+ * change when other pages come and go. `index` is kept for the page of that name.
  */
 export class FileResolver {
     private readonly lookup: Map<string, string>;
     private readonly slugLookup: Map<string, string>;
-    private readonly originalNames: Map<string, string>;
     private readonly missingTargets: Map<string, string>;
+    private readonly slugs: Map<string, string>;
+    private readonly takenSlugs: Set<string>;
 
-    constructor(filenames: string[]) {
+    constructor(filenames: string[], preferred: ReadonlySet<string> = new Set()) {
         this.lookup = new Map();
         this.slugLookup = new Map();
-        this.originalNames = new Map();
         this.missingTargets = new Map();
+        this.slugs = new Map();
+        this.takenSlugs = new Set();
 
         for (const filename of filenames) {
             const name = filename.replace(/\.md$/i, '');
-            const key = name.toLowerCase();
-            this.lookup.set(key, name);
-            this.originalNames.set(key, name);
-            this.slugLookup.set(slugify(name), name);
+            this.lookup.set(name.toLowerCase(), name);
         }
+
+        const rank = (name: string) => (separatorsFolded(name) === slugify(name) ? 0 : 2) + (preferred.has(name) ? 0 : 1);
+        const names = [...this.lookup.values()].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
+        for (const name of names) {
+            const plain = slugify(name);
+            if (plain && !this.slugLookup.has(plain)) {
+                this.slugLookup.set(plain, name);
+            }
+            this.assignSlug(name);
+        }
+    }
+
+    /** Give a name a slug no other name has. */
+    private assignSlug(name: string): string {
+        const key = name.toLowerCase();
+        const plain = slugify(name);
+        let slug = plain;
+        for (let n = 0; !slug || this.takenSlugs.has(slug) || (slug === 'index' && key !== 'index'); n++) {
+            const hash = createHash('sha256').update(n ? `${key}#${n}` : key).digest('hex').slice(0, 8);
+            slug = `${plain || 'page'}-${hash}`;
+        }
+        this.takenSlugs.add(slug);
+        this.slugs.set(key, slug);
+        return slug;
+    }
+
+    private hrefFor(name: string): string {
+        return (this.slugs.get(name.toLowerCase()) ?? this.assignSlug(name)) + '.html';
     }
 
     resolve(pageFileName: string): string {
@@ -54,13 +93,13 @@ export class FileResolver {
         const originalName = this.lookup.get(key);
 
         if (originalName) {
-            return slugify(originalName) + '.html';
+            return this.hrefFor(originalName);
         }
 
         // Fallback: match by slug so that e.g. [[2026_03_01]] resolves to 2026-03-01.md
         const slugMatch = this.slugLookup.get(slugify(pageFileName));
         if (slugMatch) {
-            return slugify(slugMatch) + '.html';
+            return this.hrefFor(slugMatch);
         }
 
         // Track the missing target (deduplicate by lowercase key, keep first casing)
@@ -68,7 +107,7 @@ export class FileResolver {
             this.missingTargets.set(key, pageFileName);
         }
 
-        return slugify(pageFileName) + '.html';
+        return this.hrefFor(pageFileName);
     }
 
     createResolverFn(): WikilinkResolverFn {
@@ -84,10 +123,10 @@ export class FileResolver {
     listPages(): PageEntry[] {
         const entries: PageEntry[] = [];
 
-        for (const [_key, name] of this.originalNames) {
+        for (const name of this.lookup.values()) {
             entries.push({
                 name,
-                href: slugify(name) + '.html',
+                href: this.hrefFor(name),
             });
         }
 

@@ -416,7 +416,7 @@ Local file paths are automatically copied to the output. Multiple `--stylesheet`
 ## SEO
 
 - `description:` front matter injects `<meta name="description">`
-- Filenames are slugified to clean URLs (`Getting Started.md` → `getting-started.html`). Slugifying lowercases the name, turns spaces and underscores into hyphens, and discards every other character — so `Import & Export.md` and `Import Export.md` both produce `import-export.html`, and the later one silently overwrites the earlier. The converter warns about two files sharing a *filename*, not about two filenames sharing a *slug*
+- Filenames are slugified to clean URLs (`Getting Started.md` → `getting-started.html`). Slugifying lowercases the name, turns spaces and underscores into hyphens, and discards every other character. When two names differ only in the discarded characters, the one that needs none discarded keeps the plain URL and the other's URL ends in a short code taken from its name (see [[Wikilinks]]). The converter warns when two files in different folders share a *filename*: those two still overwrite each other
 - `title:` sets the `<title>` and the navigation label; it does **not** affect the URL, which always comes from the filename
 - A `sitemap.xml` is auto-generated with all public pages
 - An RSS feed (`feed.xml`) is generated for pages with a `date:` field

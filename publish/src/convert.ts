@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import MarkdownIt from 'markdown-it';
 import { WikilinkService, wikilinkPlugin, FrontMatterService, type FrontMatterFields } from 'as-notes-common';
-import { FileResolver, slugify, type PageEntry } from './FileResolver.js';
+import { FileResolver, type PageEntry } from './FileResolver.js';
 import { taskTagPlugin } from './TaskTagPlugin.js';
 import { mermaidPlugin } from './MermaidPlugin.js';
 import { mathPlugin } from './MathPlugin.js';
@@ -1137,7 +1137,7 @@ function main(): void {
     }
 
     // Build resolver from ALL flat filenames (so wikilinks resolve even to non-public pages)
-    const resolver = new FileResolver(flatFilenames);
+    const resolver = new FileResolver(flatFilenames, publicPages);
 
     // Build navigation from public pages with metadata (Iteration 3)
     const navPages: PageEntry[] = resolver.listPages()
@@ -1177,7 +1177,7 @@ function main(): void {
     });
 
     // Auto-generate index page if no index.md exists among public pages (Iteration 11B)
-    const needsAutoIndex = !publicPages.has('index');
+    const needsAutoIndex = !navPages.some(p => p.href === 'index.html');
     if (needsAutoIndex) {
         navPages.unshift({ name: 'index', href: 'index.html', title: 'Home' });
     }
@@ -1228,7 +1228,7 @@ function main(): void {
 
     for (const pageName of publicPages) {
         const meta = pageMetadata.get(pageName)!;
-        const outputPath = path.join(output, slugify(pageName) + '.html');
+        const outputPath = path.join(output, resolver.resolve(pageName));
 
         // Retina: page-level or global (Iteration 5)
         const pageRetina = meta.fields.retina === true;
@@ -1328,7 +1328,7 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
         }
 
         fs.writeFileSync(outputPath, html, 'utf-8');
-        console.log(`  ${pageName}.md -> ${slugify(pageName)}.html`);
+        console.log(`  ${pageName}.md -> ${path.basename(outputPath)}`);
     }
 
     // Copy discovered assets (Iteration 2, 12J: resolved paths)
@@ -1359,7 +1359,7 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
 
                 // Determine output path preserving directory structure
                 const relDir = path.dirname(sf.relativePath);
-                const outputSlug = slugify(pageName) + '.html';
+                const outputSlug = resolver.resolve(pageName);
                 const outputRelPath = relDir === '.' ? outputSlug : relDir + '/' + outputSlug;
                 const outputPath = path.join(output, outputRelPath);
 
@@ -1515,13 +1515,13 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
             continue;
         }
 
-        const outputPath = path.join(output, slugify(pageName) + '.html');
+        const outputPath = path.join(output, resolver.resolve(pageName));
         const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
         const body = '    <p class="missing-page">This page has not been created yet.</p>';
         const html = wrapHtml(stripBrackets(pageName), nav, body, { stylesheets: resolvedStylesheets, layout, layoutsDir: resolvedLayoutsDir, includesDir: resolvedIncludesDir, baseUrl });
 
         fs.writeFileSync(outputPath, html, 'utf-8');
-        console.log(`  [missing] ${slugify(pageName)}.html (placeholder)`);
+        console.log(`  [missing] ${path.basename(outputPath)} (placeholder)`);
     }
 
     // Generate sitemap.xml (Iteration 6B) — includes static pages
