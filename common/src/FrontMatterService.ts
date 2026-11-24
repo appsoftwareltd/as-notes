@@ -311,11 +311,14 @@ export class FrontMatterService {
     /**
      * Update a specific alias in the front matter of a markdown file.
      * Returns the modified file content, or null if the alias was not found.
+     * Only that alias changes: every other line keeps its text and its line ending.
      *
-     * Handles both list-style and inline array formats.
+     * Handles list-style, inline array and single value formats. An inline array cannot hold
+     * an alias with a comma, so it becomes a list when the new alias has one.
      */
     updateAlias(content: string, oldAlias: string, newAlias: string): string | null {
-        const lines = content.split(/\r?\n/);
+        // Splitting on "\n" alone leaves each line its own "\r"
+        const lines = content.split('\n');
         if (lines.length === 0 || lines[0].trim() !== '---') {
             return null;
         }
@@ -344,39 +347,55 @@ export class FrontMatterService {
             return null;
         }
 
-        const aliasLine = lines[aliasLineIndex];
-        const afterColon = aliasLine.replace(/^aliases\s*:\s*/, '').trim();
+        const [, key, value, tail] = lines[aliasLineIndex].match(/^(aliases\s*:\s*)(.*?)(\s*)$/)!;
 
         // Inline array format: aliases: [Alias One, Alias Two]
-        if (afterColon.startsWith('[')) {
-            const updated = aliasLine.replace(oldAlias, newAlias);
-            if (updated === aliasLine) {
+        if (value.startsWith('[')) {
+            const closing = value.endsWith(']') ? ']' : '';
+            const items = value.slice(1, value.length - closing.length).split(',');
+            const at = items.findIndex(item => this.cleanAliasValue(item.trim()) === oldAlias);
+            if (at === -1) {
                 return null; // oldAlias not found
             }
-            lines[aliasLineIndex] = updated;
+            if (newAlias.includes(',')) {
+                const aliases = this.parseInlineArray(value);
+                const list = aliases.map(alias => `  - ${alias === oldAlias ? newAlias : alias}${tail}`);
+                lines.splice(aliasLineIndex, 1, `aliases:${tail}`, ...list);
+                return lines.join('\n');
+            }
+            items[at] = this.replaceAliasValue(items[at], newAlias);
+            lines[aliasLineIndex] = `${key}[${items.join(',')}${closing}${tail}`;
             return lines.join('\n');
         }
 
         // Single inline value: aliases: Some Alias
-        if (afterColon.length > 0 && this.cleanAliasValue(afterColon) === oldAlias) {
-            lines[aliasLineIndex] = aliasLine.replace(oldAlias, newAlias);
+        if (value.length > 0) {
+            if (this.cleanAliasValue(value) !== oldAlias) {
+                return null;
+            }
+            lines[aliasLineIndex] = key + this.replaceAliasValue(value, newAlias) + tail;
             return lines.join('\n');
         }
 
         // List style: find the matching `- oldAlias` line
         for (let i = aliasLineIndex + 1; i < closingIndex; i++) {
-            const match = lines[i].match(/^(\s+-\s+)(.*)/);
+            const match = lines[i].match(/^(\s+-\s+)(.*?)(\s*)$/);
             if (!match) {
                 break;
             }
-            const cleaned = this.cleanAliasValue(match[2].trim());
-            if (cleaned === oldAlias) {
-                lines[i] = match[1] + newAlias;
+            if (this.cleanAliasValue(match[2]) === oldAlias) {
+                lines[i] = match[1] + newAlias + match[3];
                 return lines.join('\n');
             }
         }
 
         return null; // alias not found
+    }
+
+    /** Put a new alias in place of a raw value, keeping the spaces and quotes around it. */
+    private replaceAliasValue(raw: string, alias: string): string {
+        const [, before, , after] = raw.match(/^(\s*["']?)(.*?)(["']?\s*)$/)!;
+        return before + alias + after;
     }
 
     /**
@@ -387,16 +406,24 @@ export class FrontMatterService {
      * - Target properties take priority when both documents define the same key.
      * - Aliases are merged and deduplicated (case-sensitive).
      * - The source body is appended after the target body, separated by a blank line.
+     * - The merged document has the target's line endings.
      *
      * @param targetContent - The authoritative document content (priority for overlapping keys).
      * @param sourceContent - The document being merged in.
      * @returns The merged document content as a single string.
      */
     mergeDocuments(targetContent: string, sourceContent: string): string {
+        const merged = this.mergeWithLf(targetContent, sourceContent);
+        // The merged document keeps the target's line endings, or the source's when the target has none
+        const sample = targetContent.includes('\n') ? targetContent : sourceContent;
+        return sample.includes('\r\n') ? merged.replace(/\r?\n/g, '\r\n') : merged;
+    }
+
+    private mergeWithLf(targetContent: string, sourceContent: string): string {
         const targetFm = this.extractFrontMatter(targetContent);
         const sourceFm = this.extractFrontMatter(sourceContent);
-        const targetBody = this.stripFrontMatter(targetContent);
-        const sourceBody = this.stripFrontMatter(sourceContent);
+        const targetBody = this.stripFrontMatter(targetContent).replace(/\r\n/g, '\n');
+        const sourceBody = this.stripFrontMatter(sourceContent).replace(/\r\n/g, '\n');
 
         let mergedFrontMatter: string | null = null;
 
