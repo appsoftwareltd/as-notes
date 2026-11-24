@@ -291,7 +291,8 @@ export interface Draft {
 
 /** Build a Draft from an entry's current state. */
 export function createDraft(entry: kdbxweb.KdbxEntry): Draft {
-    const values: Record<string, string> = {};
+    // No prototype: a field may be named "constructor" or "__proto__"
+    const values: Record<string, string> = Object.create(null);
     const protectedFields: string[] = [];
     for (const [name, value] of entry.fields) {
         values[name] = fieldText(value);
@@ -307,23 +308,24 @@ export function createDraft(entry: kdbxweb.KdbxEntry): Draft {
         expires: entry.times.expires ?? false,
         expiryTime: entry.times.expiryTime ? entry.times.expiryTime.getTime() : null,
         groupUuid: entry.parentGroup?.uuid.id ?? '',
-        addedAttachments: {},
+        addedAttachments: Object.create(null),
         removedAttachments: [],
     };
 }
 
 /** Project a Draft (plus the entry's unbuffered parts) into the editor read model. */
 export function draftToView(db: kdbxweb.Kdbx, entry: kdbxweb.KdbxEntry, draft: Draft): EntryView {
-    const customFields: Record<string, string> = {};
+    const customFields: Record<string, string> = Object.create(null);
     for (const [name, value] of Object.entries(draft.values)) {
         if (!STANDARD_FIELDS.includes(name as typeof STANDARD_FIELDS[number]) && name !== 'otp') {
             customFields[name] = value;
         }
     }
-    const attachmentNames = [
+    // A pending attachment may take the place of a stored one with its name
+    const attachmentNames = [...new Set([
         ...[...entry.binaries.keys()].filter((n) => !draft.removedAttachments.includes(n)),
         ...Object.keys(draft.addedAttachments),
-    ];
+    ])];
     return {
         uuid: entry.uuid.id,
         title: draft.values['Title'] ?? '',
@@ -586,8 +588,8 @@ export function readTotp(entry: kdbxweb.KdbxEntry): TotpConfig | null {
         const [periodStr, digitsStr] = settings.split(';');
         return {
             secretBase32: seed.replace(/\s+/g, ''),
-            period: Number(periodStr) || 30,
-            digits: Number(digitsStr) || 6,
+            period: wholeNumber(periodStr, 1, 86_400, 30),
+            digits: wholeNumber(digitsStr, 1, 10, 6),
             algorithm: 'SHA1',
         };
     }
@@ -624,6 +626,12 @@ export function normalizeAuthenticatorKey(input: string): string | null {
     return null;
 }
 
+/** The whole number in the text, or `fallback` when it is none or out of range. */
+function wholeNumber(text: string | null | undefined, min: number, max: number, fallback: number): number {
+    const n = Number(text);
+    return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+}
+
 function parseOtpauth(uri: string): TotpConfig | null {
     let params: URLSearchParams;
     try {
@@ -638,8 +646,8 @@ function parseOtpauth(uri: string): TotpConfig | null {
     const algo = (params.get('algorithm') ?? 'SHA1').toUpperCase();
     return {
         secretBase32: secret.replace(/\s+/g, ''),
-        digits: Number(params.get('digits')) || 6,
-        period: Number(params.get('period')) || 30,
+        digits: wholeNumber(params.get('digits'), 1, 10, 6),
+        period: wholeNumber(params.get('period'), 1, 86_400, 30),
         algorithm: algo === 'SHA256' || algo === 'SHA512' ? algo : 'SHA1',
     };
 }

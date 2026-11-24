@@ -39,9 +39,9 @@ const STANDARD_FIELD_MAP: Record<string, string> = {
 
 function emptyDraft(): Draft {
     return {
-        values: {}, protectedFields: [], tags: [], icon: 0,
+        values: Object.create(null), protectedFields: [], tags: [], icon: 0,
         expires: false, expiryTime: null, groupUuid: '',
-        addedAttachments: {}, removedAttachments: [],
+        addedAttachments: Object.create(null), removedAttachments: [],
     };
 }
 
@@ -50,6 +50,8 @@ export class SafeEditorPanel {
 
     private draft: Draft;
     private dirty = false;
+    /** Counts edits, so a save knows whether the draft changed while it ran. */
+    private edits = 0;
     private discardOnClose = false;
     private totpTimer: NodeJS.Timeout | undefined;
     private readonly disposables: vscode.Disposable[] = [];
@@ -88,6 +90,11 @@ export class SafeEditorPanel {
             panel.discardOnClose = true;
             panel.panel.dispose();
         }
+    }
+
+    /** Whether any open editor holds changes that are not in the safe yet. */
+    static get hasUnsavedDrafts(): boolean {
+        return [...SafeEditorPanel.panels.values()].some((panel) => panel.dirty);
     }
 
     /**
@@ -139,6 +146,7 @@ export class SafeEditorPanel {
     }
 
     private setDirty(): void {
+        this.edits++;
         this.dirty = true;
         void this.panel.webview.postMessage({ type: 'dirty', dirty: true });
     }
@@ -205,8 +213,10 @@ export class SafeEditorPanel {
                     delete d.values[oldName];
                     d.protectedFields = d.protectedFields.map((f) => (f === oldName ? newName : f));
                     this.setDirty();
-                    this.sendEntry();
+                } else {
+                    vscode.window.showWarningMessage(`AS Notes: A field named "${newName}" already exists.`);
                 }
+                this.sendEntry(); // also when refused, so the old name shows again
                 break;
             }
 
@@ -306,9 +316,8 @@ export class SafeEditorPanel {
 
             case 'deleteAttachment': {
                 const name = String(message.name);
-                if (name in d.addedAttachments) {
-                    delete d.addedAttachments[name];
-                } else if (!d.removedAttachments.includes(name)) {
+                delete d.addedAttachments[name];
+                if (!d.removedAttachments.includes(name)) {
                     d.removedAttachments.push(name);
                 }
                 this.setDirty();
@@ -339,7 +348,7 @@ export class SafeEditorPanel {
         if (!version) {
             return;
         }
-        const values: Record<string, string> = {};
+        const values: Record<string, string> = Object.create(null);
         const protectedFields: string[] = [];
         for (const [name, value] of version.fields) {
             values[name] = fieldTextOf(value);
@@ -363,17 +372,21 @@ export class SafeEditorPanel {
             return;
         }
         try {
+            const edits = this.edits;
             if (this.dirty) {
                 entry.pushHistory(); // one history version per save
                 await applyDraft(this.session.db, entry, this.draft);
                 this.session.markDirty();
             }
             await this.session.save();
-            this.draft = createDraft(entry); // resync draft with the persisted entry
-            this.dirty = false;
             this.tree.refresh();
-            this.sendEntry();
-            void this.panel.webview.postMessage({ type: 'saved' });
+            // Text typed while the save ran is in the draft and not in the entry: keep both as they are
+            if (this.edits === edits) {
+                this.draft = createDraft(entry); // resync draft with the persisted entry
+                this.dirty = false;
+                this.sendEntry();
+                void this.panel.webview.postMessage({ type: 'saved' });
+            }
             void vscode.window.showInformationMessage('AS Notes: Safe saved.');
         } catch (err) {
             vscode.window.showErrorMessage(`AS Notes: Failed to save safe - ${(err as Error).message}`);

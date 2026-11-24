@@ -17,7 +17,10 @@ export type LockReason = 'manual' | 'idle' | 'window' | 'error';
 
 export class SafeSessionService {
     private _db: kdbxweb.Kdbx | null = null;
+    /** The file the open safe was read from. The configured path may be changed while it is open. */
+    private _openPath: string | null = null;
     private _dirty = false;
+    private _lastSave: Promise<void> = Promise.resolve();
     private _idleTimer: NodeJS.Timeout | undefined;
 
     private readonly _onDidChangeState = new vscode.EventEmitter<void>();
@@ -151,6 +154,7 @@ export class SafeSessionService {
             return false;
         }
 
+        this._openPath = safePath;
         this._dirty = false;
         this.resetIdleTimer();
         this._onDidChangeState.fire();
@@ -159,12 +163,13 @@ export class SafeSessionService {
     }
 
     /**
-     * Adopt an already-decrypted db (e.g. one just created) as the session.
+     * Adopt an already-decrypted db (e.g. one just created) as the session, saved to `path`.
      * Pass `dirty` true if it has not yet been written to disk; the create flow
      * persists first and adopts clean.
      */
-    adopt(db: kdbxweb.Kdbx, dirty = false): void {
+    adopt(db: kdbxweb.Kdbx, path: string, dirty = false): void {
         this._db = db;
+        this._openPath = path;
         this._dirty = dirty;
         this.resetIdleTimer();
         this._onDidChangeState.fire();
@@ -248,18 +253,34 @@ export class SafeSessionService {
         this._dirty = true;
     }
 
-    /** Persist to disk only if there are genuine changes (dirty-gated). */
-    async save(force = false): Promise<void> {
-        if (!this._db || (!this._dirty && !force)) {
+    /**
+     * Persist to disk only if there are genuine changes (dirty-gated). Saves run one after the
+     * other, so an older state never overwrites a newer one, and the safe is written to the file
+     * it was opened from, never to a path chosen since. A change made while a save runs leaves
+     * the safe dirty. Modelled in spec/safe-save.
+     */
+    save(force = false): Promise<void> {
+        const run = this._lastSave.then(() => this.write(force));
+        this._lastSave = run.catch(() => undefined);
+        return run;
+    }
+
+    private async write(force: boolean): Promise<void> {
+        const db = this._db;
+        const path = this._openPath;
+        if (!db || !path || (!this._dirty && !force)) {
             return;
         }
-        const safePath = this.getSafePath();
-        if (!safePath) {
-            return;
+        this._dirty = false; // before the contents are read: a change from here on is unsaved
+        try {
+            const bytes = await saveSafe(db);
+            await vscode.workspace.fs.writeFile(vscode.Uri.file(path), bytes);
+        } catch (err) {
+            if (this._db === db) {
+                this._dirty = true;
+            }
+            throw err;
         }
-        const bytes = await saveSafe(this._db);
-        await vscode.workspace.fs.writeFile(vscode.Uri.file(safePath), bytes);
-        this._dirty = false;
         this.log.info('safe', 'saved');
     }
 
@@ -269,9 +290,13 @@ export class SafeSessionService {
      * Lock the safe: optionally save first, then wipe the decrypted db and stop
      * the idle timer. `save` defaults to the autoSaveOnLock setting; callers that
      * have already resolved a present-user save/discard prompt pass it explicitly.
+     *
+     * When the save fails, a lock a person asked for keeps the safe open so nothing is lost; an
+     * unattended one locks all the same.
      */
     async lock(reason: LockReason = 'manual', save?: boolean): Promise<void> {
-        if (!this._db) {
+        const db = this._db;
+        if (!db) {
             return;
         }
         const shouldSave = save ?? this.config().autoSaveOnLock;
@@ -282,17 +307,27 @@ export class SafeSessionService {
                 this.log.error('safe', `pre-lock commit failed: ${(err as Error).message}`);
             }
         }
-        if (shouldSave && this._dirty) {
+        if (shouldSave) {
             try {
-                await this.save();
+                await this._lastSave;
+                while (this._db === db && this._dirty) {
+                    await this.save();
+                }
             } catch (err) {
                 this.log.error('safe', `save-on-lock failed: ${(err as Error).message}`);
                 vscode.window.showErrorMessage(
                     `AS Notes: Failed to save the safe before locking - ${(err as Error).message}`,
                 );
+                if (reason === 'manual') {
+                    return;
+                }
             }
         }
+        if (this._db !== db) {
+            return; // locked by another request meanwhile
+        }
         this._db = null;
+        this._openPath = null;
         this._dirty = false;
         this.clearIdleTimer();
         this._onDidChangeState.fire();

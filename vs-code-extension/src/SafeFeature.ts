@@ -179,6 +179,9 @@ export function registerSafeFeature(
     // ── Setup / paths ─────────────────────────────────────────────────────────
 
     reg('as-notes.safe.selectFile', async () => {
+        if (!(await lockSafe(session))) {
+            return; // the open safe has changes the user chose to keep working on
+        }
         const picked = await vscode.window.showOpenDialog({
             canSelectMany: false,
             openLabel: 'Select Safe',
@@ -211,7 +214,12 @@ export function registerSafeFeature(
 
     // ── Create ────────────────────────────────────────────────────────────────
 
-    reg('as-notes.safe.create', () => createSafeWizard(session, log));
+    reg('as-notes.safe.create', async () => {
+        // The new safe takes the place of the open one, so that one is saved and locked first
+        if (await lockSafe(session)) {
+            await createSafeWizard(session, log);
+        }
+    });
 
     // ── Unlock / lock ─────────────────────────────────────────────────────────
 
@@ -223,27 +231,7 @@ export function registerSafeFeature(
         // The tree refreshes via the session state-change event.
     });
 
-    reg('as-notes.safe.lock', async () => {
-        if (!session.isUnlocked) {
-            return;
-        }
-        const { autoSaveOnLock } = configOf();
-        if (session.isDirty && !autoSaveOnLock) {
-            const choice = await vscode.window.showWarningMessage(
-                'The safe has unsaved changes.',
-                { modal: true },
-                'Save and Lock',
-                'Discard and Lock',
-            );
-            if (choice === 'Save and Lock') {
-                await session.lock('manual', true);
-            } else if (choice === 'Discard and Lock') {
-                await session.lock('manual', false);
-            }
-            return;
-        }
-        await session.lock('manual');
-    });
+    reg('as-notes.safe.lock', () => lockSafe(session));
 
     // ── Browse / search ───────────────────────────────────────────────────────
 
@@ -432,6 +420,31 @@ export function registerSafeFeature(
     return disposables;
 }
 
+/**
+ * Lock the safe, asking first when there are unsaved changes that a lock would not save on its
+ * own. Returns whether the safe is locked: not when the user cancels, or the save fails.
+ */
+async function lockSafe(session: SafeSessionService): Promise<boolean> {
+    if (!session.isUnlocked) {
+        return true;
+    }
+    let save: boolean | undefined;
+    if ((session.isDirty || SafeEditorPanel.hasUnsavedDrafts) && !configOf().autoSaveOnLock) {
+        const choice = await vscode.window.showWarningMessage(
+            'The safe has unsaved changes.',
+            { modal: true },
+            'Save and Lock',
+            'Discard and Lock',
+        );
+        if (!choice) {
+            return false;
+        }
+        save = choice === 'Save and Lock';
+    }
+    await session.lock('manual', save);
+    return !session.isUnlocked;
+}
+
 function configOf() {
     const c = vscode.workspace.getConfiguration('as-notes.safe');
     return { autoSaveOnLock: c.get<boolean>('autoSaveOnLock', true) };
@@ -564,7 +577,7 @@ async function createSafeWizard(
 
         await session.setSafePath(target.fsPath);
         await session.acknowledgeSafe(target.fsPath); // created here - no backup prompt on reopen
-        session.adopt(db);
+        session.adopt(db, target.fsPath);
         vscode.window.showInformationMessage(
             `AS Notes: Safe created at ${target.fsPath} (${size} bytes). It is unlocked and ready - add your first entry.`,
         );
