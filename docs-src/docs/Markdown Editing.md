@@ -20,7 +20,7 @@ The extension checks whether the opening backticks already have a matching closi
 
 ### Outliner Mode Behaviour
 
-When [[Settings|Outliner Mode]] is active and you press Enter on a closing ` ``` ` line that belongs to a bullet code block, a new bullet is inserted at the parent's indentation level instead of a blank line.
+When Outliner Mode (see [[Settings]]) is active and you press Enter on a closing ` ``` ` line that belongs to a bullet code block, a new bullet is inserted at the parent's indentation level instead of a blank line.
 
 ## Table Commands (Pro)
 

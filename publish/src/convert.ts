@@ -6,6 +6,8 @@ import { FileResolver, type PageEntry } from './FileResolver.js';
 import { taskTagPlugin } from './TaskTagPlugin.js';
 import { mermaidPlugin } from './MermaidPlugin.js';
 import { mathPlugin } from './MathPlugin.js';
+import { fillTemplate } from './fillTemplate.js';
+import { liftPostHeading } from './postHeading.js';
 import { imageSizePlugin } from './ImageSizePlugin.js';
 
 interface PublishConfig {
@@ -413,9 +415,10 @@ function applyTemplate(template: string, vars: {
     const homeLinkHtml = vars.homeLink
         ? '    <nav class="blog-home-link"><a href="index.html">\u2190 Home</a></nav>\n'
         : '';
-    const headingHtml = vars.heading
-        ? `    <h1 class="post-title">${vars.title}</h1>\n`
-        : '';
+    // Only a layout that has a place for the heading takes it out of the content
+    const lifted = vars.heading && template.includes('{{heading}}') ? liftPostHeading(vars.content, vars.title) : undefined;
+    const headingHtml = lifted ? `    ${lifted.heading}\n` : '';
+    const content = lifted?.body ?? vars.content;
     const siteTitleHtml = vars.siteTitle ? escapeHtml(vars.siteTitle) : '';
     const siteIconHtml = vars.siteIcon ?? '';
 
@@ -423,11 +426,9 @@ function applyTemplate(template: string, vars: {
     let headerHtml: string;
     if (vars.header) {
         // Apply token replacement within the partial itself
-        const processedHeader = vars.header
-            .replace(/\{\{base-url\}\}/g, vars.baseUrl)
-            .replace(/\{\{title\}\}/g, vars.title)
-            .replace(/\{\{site-title\}\}/g, siteTitleHtml)
-            .replace(/\{\{site-icon\}\}/g, siteIconHtml);
+        const processedHeader = fillTemplate(vars.header, {
+            'base-url': vars.baseUrl, title: vars.title, 'site-title': siteTitleHtml, 'site-icon': siteIconHtml,
+        });
         headerHtml = `<header>\n${processedHeader}\n</header>\n`;
     } else {
         headerHtml = '<!-- header -->\n';
@@ -435,31 +436,30 @@ function applyTemplate(template: string, vars: {
 
     let footerHtml: string;
     if (vars.footer) {
-        const processedFooter = vars.footer
-            .replace(/\{\{base-url\}\}/g, vars.baseUrl)
-            .replace(/\{\{title\}\}/g, vars.title);
+        const processedFooter = fillTemplate(vars.footer, { 'base-url': vars.baseUrl, title: vars.title });
         footerHtml = `<footer>\n${processedFooter}\n</footer>\n`;
     } else {
         footerHtml = '<!-- footer -->\n';
     }
 
-    return template
-        .replace(/\{\{title\}\}/g, vars.title)
-        .replace(/\{\{heading\}\}/g, headingHtml)
-        .replace(/\{\{header\}\}/g, headerHtml)
-        .replace(/\{\{nav\}\}/g, vars.nav)
-        .replace(/\{\{home-link\}\}/g, homeLinkHtml)
-        .replace(/\{\{content\}\}/g, vars.content)
-        .replace(/\{\{stylesheets\}\}/g, linkTags)
-        .replace(/\{\{meta\}\}/g, metaDesc)
-        .replace(/\{\{date\}\}/g, dateHtml)
-        .replace(/\{\{author\}\}/g, authorHtml)
-        .replace(/\{\{image\}\}/g, imageHtml)
-        .replace(/\{\{toc\}\}/g, tocHtml)
-        .replace(/\{\{footer\}\}/g, footerHtml)
-        .replace(/\{\{site-title\}\}/g, siteTitleHtml)
-        .replace(/\{\{site-icon\}\}/g, siteIconHtml)
-        .replace(/\{\{base-url\}\}/g, vars.baseUrl);
+    return fillTemplate(template, {
+        title: vars.title,
+        heading: headingHtml,
+        header: headerHtml,
+        nav: vars.nav,
+        'home-link': homeLinkHtml,
+        content,
+        stylesheets: linkTags,
+        meta: metaDesc,
+        date: dateHtml,
+        author: authorHtml,
+        image: imageHtml,
+        toc: tocHtml,
+        footer: footerHtml,
+        'site-title': siteTitleHtml,
+        'site-icon': siteIconHtml,
+        'base-url': vars.baseUrl,
+    });
 }
 
 function getBuiltInLayout(name: string): string {
@@ -1517,7 +1517,7 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
 
         const outputPath = path.join(output, resolver.resolve(pageName));
         const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
-        const body = '    <p class="missing-page">This page has not been created yet.</p>';
+        const body = `    <h1>${escapeHtml(stripBrackets(pageName))}</h1>\n    <p class="missing-page">This page has not been created yet.</p>`;
         const html = wrapHtml(stripBrackets(pageName), nav, body, { stylesheets: resolvedStylesheets, layout, layoutsDir: resolvedLayoutsDir, includesDir: resolvedIncludesDir, baseUrl });
 
         fs.writeFileSync(outputPath, html, 'utf-8');

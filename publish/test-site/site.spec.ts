@@ -87,6 +87,9 @@ for (const site of SITES) {
                     copy.querySelectorAll('code, pre').forEach((el) => el.remove());
                     return copy.textContent ?? '';
                 });
+                // The blog's generated index is a list of posts under level-2 headings
+                if (!(site.name === 'blog' && ['/', '/index.html'].includes(path)) && (await page.locator('h1').count()) !== 1) problems.push(`${path}: ${await page.locator('h1').count()} level-1 headings`);
+                if ((await page.locator('.missing-page').count()) > 0) problems.push(`${path}: is a placeholder for a page nobody wrote`);
                 if (!title.trim()) problems.push(`${path}: no <title>`);
                 if (/\[\[[^\]\n]+\]\]/.test(prose)) problems.push(`${path}: shows an unresolved [[wikilink]]`);
                 for (const e of errors) problems.push(`${path}: page error ${e}`);

@@ -4,7 +4,7 @@ order: 0
 
 # AS Notes
 
-AS Notes brings markdown and [[wikilink]] editing for notes, documentation, blogs and wikis directly into VS Code and compatible editors (e.g. Antigravity, Cursor, Windsurf).
+AS Notes brings markdown and `[[wikilink]]` editing for notes, documentation, blogs and wikis directly into VS Code and compatible editors (e.g. Antigravity, Cursor, Windsurf).
 
 **Capture ideas, link concepts, write, and stay focused - without ever leaving your editor.**
 
