@@ -39,6 +39,7 @@ import * as EncryptionService from './EncryptionService.js';
 import { registerSafeFeature, flushSafeSessionForShutdown } from './SafeFeature.js';
 import { ensurePreCommitHook } from './GitHookService.js';
 import { applyAssetPathSettings } from './ImageDropProvider.js';
+import { LiveIndexQueue } from './LiveIndexQueue.js';
 import { LogService, NO_OP_LOGGER, formatLogError, setActiveLogger } from './LogService.js';
 import { findInnermostOpenBracket, hasNewCompleteWikilink } from './CompletionUtils.js';
 import { IgnoreService, createConfiguredIgnoreService } from './IgnoreService.js';
@@ -156,8 +157,8 @@ let indexScanner: IndexScanner | undefined;
 /** Periodic scan interval handle. */
 let periodicScanHandle: ReturnType<typeof setInterval> | undefined;
 
-/** Debounce handle for the live-buffer re-index on text change. */
-let completionDebounceHandle: ReturnType<typeof setTimeout> | undefined;
+/** Debounced re-index of live buffers on text change, one timer for each file. */
+const liveIndexQueue = new LiveIndexQueue(500);
 
 /** Completion provider instance — alive while in full mode. */
 let completionProvider: WikilinkCompletionProvider | undefined;
@@ -949,12 +950,7 @@ function toggleTodoCommand(): void {
     }).then(success => {
         if (!success || !indexService?.isOpen) { return; }
         // Re-index from the live buffer so the tasks table is updated immediately
-        const doc = editor.document;
-        const relativePath = notesRootPaths
-            ? toNotesRelativePath(notesRootPaths.root, doc.uri.fsPath)
-            : vscode.workspace.asRelativePath(doc.uri, false);
-        const filename = path.basename(doc.uri.fsPath);
-        indexService.indexFileContent(relativePath, filename, doc.getText(), Date.now());
+        if (!indexScanner?.indexBuffer(editor.document, Date.now())) { return; }
         taskPanelProvider?.refresh();
         searchPanelProvider?.refresh();
         backlinkPanelProvider?.refresh();
@@ -2231,46 +2227,59 @@ async function enterFullMode(
     // To keep this cheap, the completion cache is only refreshed when the
     // current document contains a newly added complete wikilink compared to
     // the page's last indexed link set.
+    const notesPath = (uri: vscode.Uri): string => notesRootPaths
+        ? toNotesRelativePath(notesRootPaths.root, uri.fsPath)
+        : vscode.workspace.asRelativePath(uri, false);
+
+    const indexLiveBuffer = async (doc: vscode.TextDocument, isCancelled: () => boolean): Promise<void> => {
+        // Skip re-indexing while a rename operation is in progress.
+        // The rename flow applies workspace edits to multiple files;
+        // re-indexing them mid-operation is wasteful and can interfere
+        // with the rename flow.  refreshIndexAfterRename handles all
+        // re-indexing once the rename completes.
+        if (renameTracker.isRenaming) { return; }
+        // Skip re-indexing while a rename check is pending for this document.
+        // The rename tracker needs the stale index state to detect the change;
+        // refreshIndexAfterRename will re-index the file once the rename completes.
+        if (renameTracker.hasPendingEdit(doc.uri.toString())) { return; }
+        // An editor outlives its file when it has unsaved text: a deleted page must not come back.
+        try {
+            await vscode.workspace.fs.stat(doc.uri);
+        } catch {
+            return;
+        }
+        // The file may have been deleted or renamed, or a rename begun, during the await.
+        if (isCancelled() || !indexService || renameTracker.isRenaming || renameTracker.hasPendingEdit(doc.uri.toString())) { return; }
+
+        const page = indexService.getPageByPath(notesPath(doc.uri));
+        const indexedLinks = page ? indexService.getLinksForPage(page.id) : [];
+        const lines: string[] = [];
+        for (let i = 0; i < doc.lineCount; i++) {
+            lines.push(doc.lineAt(i).text);
+        }
+        const refreshCompletion = hasNewCompleteWikilink(lines, indexedLinks, wikilinkService);
+
+        if (!indexScanner?.indexBuffer(doc, Date.now())) { return; }
+        if (refreshCompletion) {
+            completionProvider?.refresh();
+        }
+        taskPanelProvider?.refresh();
+        searchPanelProvider?.refresh();
+        backlinkPanelProvider?.refresh();
+    };
+
     fullModeDisposables.push(
         vscode.workspace.onDidChangeTextDocument((e) => {
-            if (!isMarkdown(e.document)) { return; }
-            if (nrp && !isInsideNotesRoot(nrp.root, e.document.uri.fsPath)) { return; }
-            if (completionDebounceHandle !== undefined) {
-                clearTimeout(completionDebounceHandle);
-            }
-            completionDebounceHandle = setTimeout(() => {
-                completionDebounceHandle = undefined;
-                const doc = e.document;
-                // Skip re-indexing while a rename operation is in progress.
-                // The rename flow applies workspace edits to multiple files;
-                // re-indexing them mid-operation is wasteful and can interfere
-                // with the rename flow.  refreshIndexAfterRename handles all
-                // re-indexing once the rename completes.
-                if (renameTracker.isRenaming) { return; }
-                // Skip re-indexing while a rename check is pending for this document.
-                // The rename tracker needs the stale index state to detect the change;
-                // refreshIndexAfterRename will re-index the file once the rename completes.
-                if (renameTracker.hasPendingEdit(doc.uri.toString())) { return; }
-                const relativePath = notesRootPaths
-                    ? toNotesRelativePath(notesRootPaths.root, doc.uri.fsPath)
-                    : vscode.workspace.asRelativePath(doc.uri, false);
-                const filename = path.basename(doc.uri.fsPath);
-                const page = indexService!.getPageByPath(relativePath);
-                const indexedLinks = page ? indexService!.getLinksForPage(page.id) : [];
-                const lines: string[] = [];
-                for (let i = 0; i < doc.lineCount; i++) {
-                    lines.push(doc.lineAt(i).text);
+            const doc = e.document;
+            if (!isMarkdown(doc)) { return; }
+            if (nrp && !isInsideNotesRoot(nrp.root, doc.uri.fsPath)) { return; }
+            liveIndexQueue.schedule(notesPath(doc.uri), async (isCancelled) => {
+                try {
+                    await indexLiveBuffer(doc, isCancelled);
+                } catch (err) {
+                    logService.warn('extension', `failed to index edited buffer: ${formatLogError(err)}`);
                 }
-                const refreshCompletion = hasNewCompleteWikilink(lines, indexedLinks, wikilinkService);
-
-                indexService!.indexFileContent(relativePath, filename, doc.getText(), Date.now());
-                if (refreshCompletion) {
-                    completionProvider?.refresh();
-                }
-                taskPanelProvider?.refresh();
-                searchPanelProvider?.refresh();
-                backlinkPanelProvider?.refresh();
-            }, 500);
+            });
         }),
     );
 
@@ -2332,6 +2341,7 @@ async function enterFullMode(
         vscode.workspace.onDidDeleteFiles(async (e) => {
             let hasFolderDelete = false;
             for (const fileUri of e.files) {
+                liveIndexQueue.cancel(notesPath(fileUri));
                 if (isMarkdownUri(fileUri) && (!nrp || isInsideNotesRoot(nrp.root, fileUri.fsPath))) {
                     const relativePath = notesRootPaths
                         ? toNotesRelativePath(notesRootPaths.root, fileUri.fsPath)
@@ -2365,6 +2375,7 @@ async function enterFullMode(
         vscode.workspace.onDidRenameFiles(async (e) => {
             let hasFolderRename = false;
             for (const { oldUri, newUri } of e.files) {
+                liveIndexQueue.cancel(notesPath(oldUri));
                 if (isMarkdownUri(oldUri) && (!nrp || isInsideNotesRoot(nrp.root, oldUri.fsPath))) {
                     const oldPath = notesRootPaths
                         ? toNotesRelativePath(notesRootPaths.root, oldUri.fsPath)
@@ -2441,13 +2452,8 @@ async function enterFullMode(
                             d => d.uri.toString() === uriToReindex.toString(),
                         );
                         if (doc) {
-                            const relativePath = notesRootPaths
-                                ? toNotesRelativePath(notesRootPaths.root, doc.uri.fsPath)
-                                : vscode.workspace.asRelativePath(doc.uri, false);
-                            const filename = path.basename(doc.uri.fsPath);
-                            const content = doc.getText();
                             const stat = await vscode.workspace.fs.stat(doc.uri);
-                            indexService!.indexFileContent(relativePath, filename, content, stat.mtime);
+                            indexScanner!.indexBuffer(doc, stat.mtime);
                         } else {
                             // Document already closed — fall back to disk read
                             await indexScanner!.indexFile(uriToReindex);
@@ -2554,10 +2560,7 @@ function updateFullModeStatusBar(): void {
 }
 
 function disposeFullMode(): void {
-    if (completionDebounceHandle !== undefined) {
-        clearTimeout(completionDebounceHandle);
-        completionDebounceHandle = undefined;
-    }
+    liveIndexQueue.dispose();
     for (const d of fullModeDisposables) {
         d.dispose();
     }

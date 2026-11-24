@@ -18,7 +18,7 @@
  *
  *   npm run check:models --                      every model
  *   npm run check:models -- live-index   one folder
- *   npm run check:models -- --trace bugs/EditThenDelete.cfg live-index
+ *   npm run check:models -- --trace broken/OneTimer.cfg live-index
  *                                          print TLC's whole output for one configuration
  */
 import { spawnSync } from 'node:child_process'

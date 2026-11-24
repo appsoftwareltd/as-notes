@@ -72,41 +72,92 @@ const tests = [
     }],
 ];
 
-/**
- * Known bug, pinned: a file deleted within the 500 ms edit debounce comes back in the index
- * (spec/live-index, bugs/EditThenDelete.cfg). Run last; it passes while the bug is there and
- * fails once it is fixed, like it.fails.
- */
-const knownBugs = [
-    ['KNOWN BUG: a file edited then deleted within 500 ms comes back in completion', async () => {
-        const target = uri('Short lived.md');
-        const create = new vscode.WorkspaceEdit();
-        create.createFile(target, { contents: Buffer.from('# Short lived\n') });
-        await vscode.workspace.applyEdit(create);
-        await until('completion lists Short lived', async () => (await completionLabels()).some((l) => l.includes('Short lived')));
-        const doc = await vscode.workspace.openTextDocument(target);
-        await vscode.window.showTextDocument(doc);
-        const type = new vscode.WorkspaceEdit();
-        type.insert(target, new vscode.Position(1, 0), 'A line typed just before deleting.\n');
-        await vscode.workspace.applyEdit(type);
+/** Completion lists what the index holds only after something refreshes it: create a file. */
+let refreshes = 0;
+async function refreshedLabels() {
+    const name = `Refresh ${++refreshes}`;
+    const edit = new vscode.WorkspaceEdit();
+    edit.createFile(uri(`${name}.md`), { contents: Buffer.from(`# ${name}\n`) });
+    await vscode.workspace.applyEdit(edit);
+    await until(`completion lists ${name}`, async () => (await completionLabels()).some((l) => l.includes(name)));
+    return completionLabels();
+}
+
+async function createNote(name) {
+    const edit = new vscode.WorkspaceEdit();
+    edit.createFile(uri(`${name}.md`), { contents: Buffer.from(`# ${name}\n`) });
+    await vscode.workspace.applyEdit(edit);
+    await until(`completion lists ${name}`, async () => (await completionLabels()).some((l) => l.includes(name)));
+    const doc = await vscode.workspace.openTextDocument(uri(`${name}.md`));
+    await vscode.window.showTextDocument(doc);
+    return doc;
+}
+
+async function type(...changes) {
+    const edit = new vscode.WorkspaceEdit();
+    for (const [target, text] of changes) edit.insert(target, new vscode.Position(1, 0), text);
+    await vscode.workspace.applyEdit(edit);
+}
+
+// The order of events the model in spec/live-index checks, in a real VS Code
+tests.push(
+    ['a file edited then deleted within 500 ms does not come back', async () => {
+        const doc = await createNote('Short lived');
+        await type([doc.uri, 'A line typed just before deleting.\n']);
         const remove = new vscode.WorkspaceEdit();
-        remove.deleteFile(target);
+        remove.deleteFile(doc.uri);
         await vscode.workspace.applyEdit(remove);
         await sleep(1500);
-        assert.ok(!fs.existsSync(target.fsPath), 'the file is gone from disk');
-        // The completion list is cached: another file's arrival makes it read the index again
-        const other = new vscode.WorkspaceEdit();
-        other.createFile(uri('Later note.md'), { contents: Buffer.from('# Later note\n') });
-        await vscode.workspace.applyEdit(other);
-        await until('completion lists Later note', async () => (await completionLabels()).some((l) => l.includes('Later note')));
-        const labels = await completionLabels();
-        assert.ok(labels.some((l) => l.includes('Short lived')), 'the deleted page is still offered (the bug)');
+        assert.ok(!fs.existsSync(doc.uri.fsPath), 'the file is gone from disk');
+        assert.ok(!(await refreshedLabels()).some((l) => l.includes('Short lived')), 'the deleted page is not offered');
     }],
-];
+    ['a file edited then renamed within 500 ms keeps only its new name, and its unsaved text', async () => {
+        const doc = await createNote('First name');
+        await type([doc.uri, '[[Link typed before rename]]\n']);
+        const rename = new vscode.WorkspaceEdit();
+        rename.renameFile(doc.uri, uri('Second name.md'));
+        await vscode.workspace.applyEdit(rename);
+        await sleep(1500);
+        const labels = await refreshedLabels();
+        assert.ok(labels.some((l) => l.includes('Second name')), 'the new name is offered');
+        assert.ok(!labels.some((l) => l.includes('First name')), 'the old name is not offered');
+        assert.ok(labels.some((l) => l.includes('Link typed before rename')), 'the link typed before the rename is offered');
+    }],
+    ['two files edited together are both indexed', async () => {
+        const one = await createNote('Edited one');
+        const two = await createNote('Edited two');
+        await type([one.uri, '[[Typed in one]]\n'], [two.uri, '[[Typed in two]]\n']);
+        await sleep(1500);
+        const labels = await refreshedLabels();
+        assert.ok(labels.some((l) => l.includes('Typed in two')), 'the link in the second file is offered');
+        assert.ok(labels.some((l) => l.includes('Typed in one')), 'the link in the first file is offered');
+    }],
+    ['an ignored file stays out of the index while it is edited', async () => {
+        fs.mkdirSync(path.join(notes, 'Ignored'));
+        fs.writeFileSync(path.join(notes, 'Ignored', 'Secret draft.md'), '# Secret draft\n');
+        const doc = await vscode.workspace.openTextDocument(uri('Ignored/Secret draft.md'));
+        await vscode.window.showTextDocument(doc);
+        await type([doc.uri, '[[Link in an ignored file]]\n- [ ] a task\n']);
+        vscode.window.activeTextEditor.selection = new vscode.Selection(2, 0, 2, 0);
+        await vscode.commands.executeCommand('as-notes.toggleTodo');
+        await sleep(1500);
+        assert.ok(!(await refreshedLabels()).some((l) => l.includes('Link in an ignored file')), 'the link is not offered');
+    }],
+    ['text discarded without saving leaves the index', async () => {
+        const doc = await createNote('Discarded edits');
+        await vscode.window.showTextDocument(doc);
+        await type([doc.uri, '[[Never saved]]\n']);
+        await sleep(1500);
+        await vscode.window.showTextDocument(doc);
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+        await sleep(1500);
+        assert.ok(!(await refreshedLabels()).some((l) => l.includes('Never saved')), 'the discarded link is not offered');
+    }],
+);
 
 exports.run = async function run() {
     const results = [];
-    for (const [name, test] of [...tests, ...knownBugs]) {
+    for (const [name, test] of tests) {
         try {
             await test();
             results.push({ name });

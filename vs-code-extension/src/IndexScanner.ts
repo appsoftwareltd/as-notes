@@ -3,7 +3,7 @@ import * as path from 'path';
 import { IndexService, type ScanSummary } from './IndexService.js';
 import { IgnoreService } from './IgnoreService.js';
 import { LogService, NO_OP_LOGGER, formatLogError } from './LogService.js';
-import { toNotesRelativePath } from './NotesRootService.js';
+import { isInsideNotesRoot, toNotesRelativePath } from './NotesRootService.js';
 
 /**
  * Orchestrates filesystem scanning and delegates to IndexService for DB operations.
@@ -37,11 +37,8 @@ export class IndexScanner {
      * `.enc.md` files are silently skipped -- they are never indexed.
      */
     async indexFile(uri: vscode.Uri): Promise<void> {
-        // Encrypted files are never indexed -- their content is ciphertext.
-        if (uri.fsPath.toLowerCase().endsWith('.enc.md')) { return; }
+        if (!this.isIndexable(uri)) { return; }
         const relativePath = this.relativePath(uri);
-        // Ignored files are silently skipped.
-        if (this.ignoreService?.isIgnored(relativePath)) { return; }
         const filename = path.basename(uri.fsPath);
 
         const contentBytes = await vscode.workspace.fs.readFile(uri);
@@ -51,6 +48,27 @@ export class IndexScanner {
         const mtime = stat.mtime;
 
         this.indexService.indexFileContent(relativePath, filename, content, mtime);
+    }
+
+    /**
+     * Index an open document's text, saved or not. Returns false, and indexes nothing, for a
+     * file the index must not hold (see `isIndexable`).
+     */
+    indexBuffer(document: { uri: vscode.Uri; getText(): string }, mtime: number): boolean {
+        if (!this.isIndexable(document.uri)) { return false; }
+        const relativePath = this.relativePath(document.uri);
+        this.indexService.indexFileContent(relativePath, path.basename(document.uri.fsPath), document.getText(), mtime);
+        return true;
+    }
+
+    /**
+     * Whether the index may hold this file: inside the notes root, not encrypted (`.enc.md`,
+     * whose text must never reach the index, decrypted or not) and not ignored.
+     */
+    isIndexable(uri: vscode.Uri): boolean {
+        if (uri.fsPath.toLowerCase().endsWith('.enc.md')) { return false; }
+        if (!isInsideNotesRoot(this.notesRoot.fsPath, uri.fsPath)) { return false; }
+        return !this.ignoreService?.isIgnored(this.relativePath(uri));
     }
 
     /**
