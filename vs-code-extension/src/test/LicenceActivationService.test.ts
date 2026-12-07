@@ -47,11 +47,16 @@ function validResult(product: string = 'pro_editor') {
 
 // ── Import the module under test (after mocks) ────────────────────────────
 
+import fc from 'fast-check';
 import {
+    SERVER_CHECK_INTERVAL_MS,
+    SERVER_CHECK_RETRY_MS,
     activateLicenceKey,
     checkServerForRevocation,
     loadCachedLicenceState,
     migrateOldSecrets,
+    msUntilServerCheck,
+    startRevocationChecks,
     verifyLicenceFromSettings,
 } from '../LicenceActivationService.js';
 
@@ -392,5 +397,180 @@ describe('migrateOldSecrets', () => {
 
         expect(mockSecrets.get('as-notes.licenceKey')).toBe('ASNO-KEY');
         expect(mockSecrets.has('as-notes.activationToken')).toBe(false);
+    });
+});
+
+// ── A revocation lasts ─────────────────────────────────────────────────────
+
+describe('a revoked licence key', () => {
+    const KEY = 'ASNO-SAMPLE-KEY';
+    const answer = (status: number) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: status === 200, status }));
+    const unreachable = () => vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+
+    beforeEach(() => {
+        mockSecrets.clear();
+        vi.restoreAllMocks();
+        mockVerifyResult.mockReturnValue(validResult());
+        mockLicenceKeySetting = KEY;
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        mockLicenceKeySetting = '';
+    });
+
+    it('stays revoked at the next start, though the key in the settings still verifies', async () => {
+        answer(200);
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('valid');
+
+        answer(403);
+        expect((await checkServerForRevocation(buildContext() as any)).status).toBe('invalid');
+
+        // The window is reloaded: the key is read from the settings again.
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('invalid');
+        expect(mockSecrets.has('as-notes.licenceState')).toBe(false);
+    });
+
+    it('stays revoked when it is entered again and the server cannot be reached', async () => {
+        answer(403);
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('invalid');
+
+        unreachable();
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('invalid');
+        answer(500);
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('invalid');
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('invalid');
+    });
+
+    it('is valid again once the server confirms it', async () => {
+        answer(404);
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('invalid');
+
+        answer(200);
+        expect((await activateLicenceKey(KEY, buildContext() as any)).status).toBe('valid');
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('valid');
+    });
+
+    it('does not hold back another key', async () => {
+        answer(403);
+        await activateLicenceKey(KEY, buildContext() as any);
+
+        unreachable();
+        expect((await activateLicenceKey('ASNO-ANOTHER-KEY', buildContext() as any)).status).toBe('valid');
+        mockLicenceKeySetting = 'ASNO-ANOTHER-KEY';
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('valid');
+    });
+
+    it('stays revoked when the key is taken out of the settings and put back', async () => {
+        answer(403);
+        await activateLicenceKey(KEY, buildContext() as any);
+
+        mockLicenceKeySetting = '';
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('not-entered');
+        mockLicenceKeySetting = KEY;
+        expect((await verifyLicenceFromSettings(buildContext() as any)).status).toBe('invalid');
+    });
+});
+
+// ── When the server is asked ───────────────────────────────────────────────
+
+describe('msUntilServerCheck', () => {
+    it('is due a week after the last answer, at once when there was none, and never later than a week', () => {
+        fc.assert(
+            fc.property(
+                fc.option(fc.oneof(fc.integer({ min: -10, max: 4_000_000_000_000 }), fc.constantFrom(NaN, Infinity)), { nil: undefined }),
+                fc.integer({ min: 0, max: 4_000_000_000_000 }),
+                (last, now) => {
+                    const wait = msUntilServerCheck(last, now);
+                    expect(wait).toBeGreaterThanOrEqual(0);
+                    expect(wait).toBeLessThanOrEqual(SERVER_CHECK_INTERVAL_MS);
+                    const answeredInTheLastWeek = last !== undefined && Number.isFinite(last) && last <= now && now - last < SERVER_CHECK_INTERVAL_MS;
+                    expect(wait === 0).toBe(!answeredInTheLastWeek);
+                    if (answeredInTheLastWeek) { expect(last! + SERVER_CHECK_INTERVAL_MS).toBe(now + wait); }
+                },
+            ),
+            { numRuns: 2000, seed: 20261207 },
+        );
+    });
+});
+
+describe('startRevocationChecks', () => {
+    const KEY = 'ASNO-SAMPLE-KEY';
+    const DAY = 24 * 60 * 60 * 1000;
+    const START = 1_800_000_000_000;
+
+    beforeEach(() => {
+        mockSecrets.clear();
+        vi.restoreAllMocks();
+        vi.useFakeTimers();
+        vi.setSystemTime(START);
+        mockSecrets.set('as-notes.licenceKey', KEY);
+        mockSecrets.set('as-notes.licenceState', JSON.stringify({ status: 'valid', product: 'pro_editor' }));
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('asks at start-up when the last answer is more than a week old, then again a week later', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+        vi.stubGlobal('fetch', fetchMock);
+        mockSecrets.set('as-notes.lastServerCheck', String(START - 8 * DAY));
+        const states: string[] = [];
+
+        const checks = startRevocationChecks(buildContext() as any, (state) => void states.push(state.status), () => undefined);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(states).toEqual(['valid']);
+
+        await vi.advanceTimersByTimeAsync(7 * DAY - 2);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        checks.dispose();
+    });
+
+    it('waits out the rest of the week when the last answer is newer', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 });
+        vi.stubGlobal('fetch', fetchMock);
+        mockSecrets.set('as-notes.lastServerCheck', String(START - 6 * DAY));
+        const states: string[] = [];
+
+        const checks = startRevocationChecks(buildContext() as any, (state) => void states.push(state.status), () => undefined);
+        await vi.advanceTimersByTimeAsync(DAY - 1);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(states).toEqual(['invalid']);
+        checks.dispose();
+    });
+
+    it('asks again in an hour, not at once, when the server cannot be reached', async () => {
+        const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const checks = startRevocationChecks(buildContext() as any, () => undefined, () => undefined);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(SERVER_CHECK_RETRY_MS - 2);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        checks.dispose();
+    });
+
+    it('asks no more once it is disposed', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+        vi.stubGlobal('fetch', fetchMock);
+        mockSecrets.set('as-notes.lastServerCheck', String(START - DAY));
+
+        startRevocationChecks(buildContext() as any, () => undefined, () => undefined).dispose();
+        await vi.advanceTimersByTimeAsync(30 * DAY);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

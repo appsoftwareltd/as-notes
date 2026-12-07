@@ -34,7 +34,7 @@ import {
     defaultLicenceState,
     type LicenceState,
 } from './LicenceService.js';
-import { activateLicenceKey, checkServerForRevocation, verifyLicenceFromSettings, migrateOldSecrets } from './LicenceActivationService.js';
+import { activateLicenceKey, startRevocationChecks, verifyLicenceFromSettings, migrateOldSecrets } from './LicenceActivationService.js';
 import * as EncryptionService from './EncryptionService.js';
 import { registerSafeFeature, flushSafeSessionForShutdown } from './SafeFeature.js';
 import { ensurePreCommitHook } from './GitHookService.js';
@@ -211,11 +211,8 @@ let licenceState: LicenceState = defaultLicenceState();
 const OFFICIAL_EXTENSION_ID = 'appsoftwareltd.as-notes';
 let isOfficialBuild = false;
 
-/** Periodic validation timer handle — for cleanup on deactivation. */
-let validationIntervalHandle: ReturnType<typeof setInterval> | undefined;
-
-/** Periodic server check interval: 7 days. */
-const VALIDATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+/** The periodic revocation checks — stopped on deactivation. */
+let revocationChecks: { dispose(): void } | undefined;
 
 /**
  * Shows a warning notification with action buttons for managing the licence.
@@ -838,22 +835,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ exte
         inlineEditorManager?.refreshLicenceGate();
     }).catch((err) => {
         logService.warn('extension', `failed to verify licence from settings: ${formatLogError(err)}`);
-    });
-
-    // Periodic background check for revocation (every 7 days).
-    validationIntervalHandle = setInterval(() => {
-        checkServerForRevocation(context).then((state) => {
-            const wasValid = hasProEditorAccess(licenceState);
-            licenceState = state;
-            if (wasValid && !hasProEditorAccess(licenceState)) {
+    }).then(() => {
+        // Background check for revocation: at once when the server last answered more than
+        // 7 days ago, then weekly. After the verification above, which stores the key the
+        // check sends.
+        revocationChecks = startRevocationChecks(
+            context,
+            (state) => {
+                // A check takes a licence away or leaves it: it never grants one, and with
+                // no valid licence there is nothing for it to change.
+                if (!hasProEditorAccess(licenceState) || hasProEditorAccess(state)) { return; }
+                licenceState = state;
                 showLicenceWarning();
-            }
-            updateFullModeStatusBar();
-            inlineEditorManager?.refreshLicenceGate();
-        }).catch((err) => {
-            logService.warn('extension', `periodic licence check failed: ${formatLogError(err)}`);
-        });
-    }, VALIDATION_INTERVAL_MS);
+                updateFullModeStatusBar();
+                inlineEditorManager?.refreshLicenceGate();
+            },
+            (err) => logService.warn('extension', `periodic licence check failed: ${formatLogError(err)}`),
+        );
+    });
 
     // Re-validate whenever the licence key setting changes
     context.subscriptions.push(
@@ -931,10 +930,8 @@ export async function deactivate(): Promise<void> {
         indexService?.close();
     }
     clearPeriodicScan();
-    if (validationIntervalHandle !== undefined) {
-        clearInterval(validationIntervalHandle);
-        validationIntervalHandle = undefined;
-    }
+    revocationChecks?.dispose();
+    revocationChecks = undefined;
     disposeFullMode();
 }
 
