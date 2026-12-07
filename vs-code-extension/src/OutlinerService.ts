@@ -943,10 +943,36 @@ export interface OutlinerPasteResult {
     replaceFromChar: number;
 }
 
+/** A pasted line: its indentation, whether it is a bullet, its checkbox if it has one, its text. */
+interface PastedLine {
+    indent: string;
+    isBullet: boolean;
+    /** `' '` or `'x'` for a pasted `- [ ]` or `- [x]`, undefined without a checkbox. */
+    checkbox?: string;
+    content: string;
+}
+
+/** A pasted bullet: indent, `-`, `*` or `+`, an optional checkbox, then the text. */
+const PASTED_BULLET = /^(\s*)[-*+](?:\s+|$)(?:\[([ xX])\](?:\s+|$))?(.*)$/;
+
+function readPastedLine(line: string): PastedLine {
+    const bullet = PASTED_BULLET.exec(line);
+    if (bullet) {
+        return { indent: bullet[1], isBullet: true, checkbox: bullet[2]?.toLowerCase(), content: bullet[3].trim() };
+    }
+    return { indent: LEADING_WHITESPACE.exec(line)?.[1] ?? '', isBullet: false, content: line.trim() };
+}
+
 /**
  * Formats multi-line clipboard text for pasting onto a bullet line in outliner
- * mode. Each non-empty pasted line becomes a separate bullet at the same
- * indentation level.
+ * mode. Each non-empty pasted line becomes a separate bullet.
+ *
+ * - Plain lines become bullets at the indentation of the line pasted onto, of that line's
+ *   kind (a todo line gives todos).
+ * - Pasted lines that are bullets themselves (`- `, `* `, `+ `) are an outline: each gives
+ *   **one** bullet, not a bullet inside a bullet, nested as deep below the first pasted line
+ *   as it was, with its own checkbox when it has one.
+ * - The first pasted line joins the text before the cursor, the last one the text after it.
  *
  * Returns `null` when no outliner conversion is needed:
  * - Single-line clipboard text (no newlines)
@@ -968,9 +994,9 @@ export function formatOutlinerPaste(
     // Single-line paste: no conversion
     if (lines.length <= 1) { return null; }
 
-    // Filter out empty/whitespace-only lines and trim each line
-    const trimmedLines = lines.map(l => l.trim()).filter(l => l.length > 0);
-    if (trimmedLines.length === 0) { return null; }
+    // Read each line, and leave out the lines with no text (an empty bullet too)
+    const pasted = lines.map(readPastedLine).filter(l => l.content.length > 0);
+    if (pasted.length === 0) { return null; }
 
     // Determine the bullet prefix and indentation from the current line
     const indentMatch = lineText.match(BULLET_INDENT);
@@ -980,21 +1006,6 @@ export function formatOutlinerPaste(
     const isDone = DONE_TODO.test(lineText);
     const isTodo = TODO_LINE.test(lineText);
 
-    // Build the prefix for the first line (keeps original type) and subsequent lines
-    let firstPrefix: string;
-    let restPrefix: string;
-
-    if (isDone) {
-        firstPrefix = `${indent}- [x] `;
-        restPrefix = `${indent}- [ ] `;
-    } else if (isTodo) {
-        firstPrefix = `${indent}- [ ] `;
-        restPrefix = `${indent}- [ ] `;
-    } else {
-        firstPrefix = `${indent}- `;
-        restPrefix = `${indent}- `;
-    }
-
     // The content on each side of the cursor. A cursor inside the bullet prefix is at its end:
     // the prefix is rebuilt, so none of it is content.
     const prefix = lineText.match(/^\s*- ?(?:\[[ xX]\](?: |$))?/)?.[0] ?? '';
@@ -1002,15 +1013,79 @@ export function formatOutlinerPaste(
     const contentBeforeCursor = lineText.slice(prefix.length, cursor);
     const contentAfterCursor = lineText.slice(cursor);
 
+    // The first line keeps the kind of the line pasted onto. An empty plain bullet takes the
+    // checkbox of the first pasted bullet, so a copied todo list is pasted as it was.
+    let firstPrefix: string;
+    if (isDone) {
+        firstPrefix = `${indent}- [x] `;
+    } else if (isTodo) {
+        firstPrefix = `${indent}- [ ] `;
+    } else if (contentBeforeCursor === '' && pasted[0].checkbox !== undefined) {
+        firstPrefix = `${indent}- [${pasted[0].checkbox}] `;
+    } else {
+        firstPrefix = `${indent}- `;
+    }
+
+    // Nesting counts only in a pasted outline, from the first pasted line down. Plain text
+    // that happens to be indented stays flat.
+    const isOutline = pasted.some(l => l.isBullet);
+    const baseIndent = pasted[0].indent;
+    const restPrefix = (line: PastedLine): string => {
+        const deeper = isOutline && line.indent.length > baseIndent.length ? line.indent.slice(baseIndent.length) : '';
+        const checkbox = line.checkbox !== undefined ? `[${line.checkbox}] ` : (isDone || isTodo ? '[ ] ' : '');
+        return `${indent}${deeper}- ${checkbox}`;
+    };
+
     // The first pasted line joins the content before the cursor, the last one the content after
     // it, which are the same line when only one has text
-    const contents = [...trimmedLines];
+    const contents = pasted.map(l => l.content);
     contents[0] = contentBeforeCursor + contents[0];
     contents[contents.length - 1] += contentAfterCursor;
-    const resultLines = contents.map((content, i) => (i === 0 ? firstPrefix : restPrefix) + content);
+    const resultLines = contents.map((content, i) => (i === 0 ? firstPrefix : restPrefix(pasted[i])) + content);
 
     return {
         text: resultLines.join('\n'),
         replaceFromChar: 0,
     };
+}
+
+/** What a multi-line paste in outliner mode replaces: whole lines, with their new text. */
+export interface OutlinerPastePlan {
+    /** First line replaced. */
+    startLine: number;
+    /** Last line replaced. */
+    endLine: number;
+    /** The text that takes the place of lines `startLine` to `endLine`. */
+    text: string;
+}
+
+/**
+ * Plan a paste over a selection in outliner mode. The selected text goes, as it does in any
+ * paste: the text before the selection on its first line and after it on its last line stay,
+ * around the pasted bullets (see `formatOutlinerPaste`). An empty selection is the cursor.
+ *
+ * Returns `null` when the editor's own paste should run: a paste of one line, of nothing but
+ * blank lines, or a selection that does not start on a bullet line.
+ *
+ * @param lines  The document's lines.
+ * @param start  Where the selection starts.
+ * @param end    Where it ends (the same place for a cursor).
+ */
+export function planOutlinerPaste(
+    lines: readonly string[],
+    start: { line: number; character: number },
+    end: { line: number; character: number },
+    clipboardText: string,
+): OutlinerPastePlan | null {
+    const firstLine = lines[start.line] ?? '';
+    const bulletPrefix = firstLine.match(/^\s*- ?(?:\[[ xX]\](?: |$))?/)?.[0];
+    if (bulletPrefix === undefined || !isOnBulletLine(firstLine)) { return null; }
+
+    // A selection that starts inside the bullet's own mark keeps the mark.
+    const keepUntil = Math.max(start.character, bulletPrefix.length);
+    const endCharacter = end.line === start.line ? Math.max(end.character, keepUntil) : end.character;
+    const withoutSelection = firstLine.slice(0, keepUntil) + (lines[end.line] ?? '').slice(endCharacter);
+
+    const result = formatOutlinerPaste(withoutSelection, keepUntil, clipboardText);
+    return result ? { startLine: start.line, endLine: end.line, text: result.text } : null;
 }

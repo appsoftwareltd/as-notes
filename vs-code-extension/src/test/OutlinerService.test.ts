@@ -634,6 +634,28 @@ describe('formatOutlinerPaste', () => {
         expect(result!.replaceFromChar).toBe(0);
     });
 
+    // ── Pasted lines that are bullets themselves ───────────────────────────
+
+    it('does not double the bullet of a pasted bullet, and keeps its nesting and checkbox', () => {
+        const result = formatOutlinerPaste('- ', 2, '- parent\n  - child\n- [x] done');
+        expect(result!.text).toBe('- parent\n  - child\n- [x] done');
+    });
+
+    it('nests pasted bullets under the indentation of the line pasted onto', () => {
+        const result = formatOutlinerPaste('    - ', 6, '        - parent\n            - child\n        - next');
+        expect(result!.text).toBe('    - parent\n        - child\n    - next');
+    });
+
+    it('joins a pasted bullet to the text before the cursor without its mark', () => {
+        const result = formatOutlinerPaste('- [ ] buy ', 10, '- seeds\n- * soil\n* pots');
+        expect(result!.text).toBe('- [ ] buy seeds\n- [ ] * soil\n- [ ] pots');
+    });
+
+    it('drops a pasted bullet that has no text', () => {
+        const result = formatOutlinerPaste('- ', 2, '- one\n- \n-\n- two');
+        expect(result!.text).toBe('- one\n- two');
+    });
+
     // ── Edge: only whitespace lines pasted ─────────────────────────────────
 
     it('returns null when all pasted lines are empty/whitespace', () => {

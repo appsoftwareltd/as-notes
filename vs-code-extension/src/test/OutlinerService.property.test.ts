@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { formatOutlinerFencePaste, formatOutlinerPaste, moveOutlinerBranch, getOutlinerBranchRange, toggleOutlinerTodoLine } from '../OutlinerService.js';
+import { formatOutlinerFencePaste, formatOutlinerPaste, moveOutlinerBranch, getOutlinerBranchRange, planOutlinerPaste, toggleOutlinerTodoLine } from '../OutlinerService.js';
 
 /**
  * Outliner mode must never lose or reorder what a person wrote: pasting keeps the text on both
@@ -37,6 +37,86 @@ describe('formatOutlinerPaste', () => {
             }),
             fuzz(2000),
         );
+    });
+});
+
+/** An outline as it is copied: depth, bullet mark, optional checkbox, text. The first row is the shallowest. */
+const pastedOutline = fc.array(
+    fc.tuple(fc.nat({ max: 3 }), fc.constantFrom('-', '*', '+'), fc.constantFrom('', '[ ] ', '[x] ', '[X] '), fc.stringMatching(/^[A-Za-z0-9]{1,6}$/)),
+    { minLength: 2, maxLength: 7 },
+).map((rows) => {
+    let depth = -1;
+    return rows.map(([d, mark, box, text]) => {
+        depth = depth === -1 ? 0 : Math.min(d, depth + 1);
+        return { depth, mark, box, text };
+    });
+});
+
+describe('formatOutlinerPaste with pasted bullets', () => {
+    it('makes one bullet of each pasted bullet, nested as it was, with its own checkbox', () => {
+        fc.assert(
+            fc.property(
+                pastedOutline,
+                fc.constantFrom('', '  ', '    '),
+                fc.constantFrom('- ', '- [ ] ', '- [x] '),
+                fc.constantFrom('  ', '    ', '\t'),
+                fc.constantFrom('', '      '),
+                fc.constantFrom('\n', '\r\n'),
+                (rows, lineIndent, linePrefix, unit, copiedFrom, eol) => {
+                    // As copied from somewhere deep in a page: every row carries `copiedFrom`.
+                    const clipboard = rows.map((r) => `${copiedFrom}${unit.repeat(r.depth)}${r.mark} ${r.box}${r.text}`).join(eol);
+                    const line = lineIndent + linePrefix;
+                    const result = formatOutlinerPaste(line, line.length, clipboard)!;
+                    const out = result.text.split('\n');
+
+                    expect(out).toHaveLength(rows.length);
+                    const lineBox = linePrefix.slice(2);
+                    out.forEach((text, i) => {
+                        const row = rows[i]!;
+                        const pastedBox = row.box.toLowerCase();
+                        // The line pasted onto keeps its own checkbox when it has one; a pasted
+                        // bullet keeps its own; a plain one takes the kind of the line.
+                        const box = i === 0
+                            ? (lineBox || pastedBox)
+                            : (pastedBox || (lineBox ? '[ ] ' : ''));
+                        expect(text).toBe(`${lineIndent}${unit.repeat(row.depth)}- ${box}${row.text}`);
+                    });
+                },
+            ),
+            fuzz(1500),
+        );
+    });
+});
+
+describe('planOutlinerPaste', () => {
+    const page = ['- one', '    - two words', '    - three', '- four'];
+
+    it('replaces the selected text, across lines too, and keeps what is outside it', () => {
+        fc.assert(
+            fc.property(fc.nat(3), fc.nat(), fc.nat(3), fc.nat(), fc.array(words, { minLength: 2, maxLength: 4 }), (lineA, atA, lineB, atB, pasted) => {
+                const a = { line: lineA, character: atA % (page[lineA]!.length + 1) };
+                const b = { line: lineB, character: atB % (page[lineB]!.length + 1) };
+                const [start, end] = a.line < b.line || (a.line === b.line && a.character <= b.character) ? [a, b] : [b, a];
+                const plan = planOutlinerPaste(page, start, end, pasted.join('\n'))!;
+
+                expect(plan.startLine).toBe(start.line);
+                expect(plan.endLine).toBe(end.line);
+                // Outside the selection nothing is lost: the text before it and after it is
+                // there, around every pasted line, in order.
+                const prefix = /^\s*- /.exec(page[start.line]!)![0];
+                const before = page[start.line]!.slice(prefix.length, Math.max(start.character, prefix.length));
+                const after = page[end.line]!.slice(end.line === start.line ? Math.max(end.character, prefix.length) : end.character);
+                const texts = plan.text.split('\n').map((l) => l.replace(/^\s*- (\[[ x]\] )?/, ''));
+                expect(squash(texts.join(''))).toBe(squash(before + pasted.join('') + after));
+                for (const l of plan.text.split('\n')) { expect(l.startsWith(/^\s*/.exec(page[start.line]!)![0] + '- ')).toBe(true); }
+            }),
+            fuzz(1000),
+        );
+    });
+
+    it('leaves a paste of one line, and a paste that does not start on a bullet, to the editor', () => {
+        expect(planOutlinerPaste(page, { line: 0, character: 3 }, { line: 0, character: 5 }, 'word')).toBeNull();
+        expect(planOutlinerPaste(['plain text', '- one'], { line: 0, character: 2 }, { line: 1, character: 3 }, 'a\nb')).toBeNull();
     });
 });
 

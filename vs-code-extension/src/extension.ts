@@ -49,7 +49,7 @@ import { openDatePicker } from './DatePickerService.js';
 import { insertTaskDueDate, insertTaskCompletionDate, insertTagAtTaskStart } from './TaskHashtagService.js';
 import { toggleFrontMatterField, cycleFrontMatterField, publishToHtml, configurePublish } from './PublishService.js';
 import { generateTable, addColumns, addRows, formatTable, removeCurrentRow, removeCurrentColumn, removeRowsAbove, removeRowsBelow, removeColumnsRight, removeColumnsLeft } from './TableService.js';
-import { isOnBulletLine, getOutlinerEnterInsert, getFenceTokenCursorZone, getOutlinerFirstChildLine, isOutlinerBackspaceMergeCandidate, getOutlinerBackspaceTargetLine, getOutlinerFenceContentBoundary, canJoinOutlinerFenceContentWithPreviousLine, getOutlinerFenceVerticalMoveTarget, getOwningOutlinerBranchLine, isOutlinerFenceBackspaceBlocked, shiftOutlinerFenceContentLine, toggleOutlinerTodoLine, isCodeFenceOpen, getCodeFenceEnterInsert, getBulletCodeFenceEnterInsert, formatOutlinerPaste, formatOutlinerFencePaste, isStandaloneCodeFenceOpen, getStandaloneCodeFenceEnterInsert, isClosingCodeFenceLine, getClosingFenceBulletInsert, isCodeFenceUnbalanced, canIndentOutlinerBranch, getOutlinerBranchRange, getOutlinerBranchActionLine, moveOutlinerBranch } from './OutlinerService.js';
+import { isOnBulletLine, getOutlinerEnterInsert, getFenceTokenCursorZone, getOutlinerFirstChildLine, isOutlinerBackspaceMergeCandidate, getOutlinerBackspaceTargetLine, getOutlinerFenceContentBoundary, canJoinOutlinerFenceContentWithPreviousLine, getOutlinerFenceVerticalMoveTarget, getOwningOutlinerBranchLine, isOutlinerFenceBackspaceBlocked, shiftOutlinerFenceContentLine, toggleOutlinerTodoLine, isCodeFenceOpen, getCodeFenceEnterInsert, getBulletCodeFenceEnterInsert, planOutlinerPaste, formatOutlinerFencePaste, isStandaloneCodeFenceOpen, getStandaloneCodeFenceEnterInsert, isClosingCodeFenceLine, getClosingFenceBulletInsert, isCodeFenceUnbalanced, canIndentOutlinerBranch, getOutlinerBranchRange, getOutlinerBranchActionLine, moveOutlinerBranch } from './OutlinerService.js';
 import { KanbanStore } from './KanbanStore.js';
 import { KanbanBoardConfigStore } from './KanbanBoardConfigStore.js';
 import { KanbanEditorPanel } from './KanbanEditorPanel.js';
@@ -655,18 +655,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ exte
                 return;
             }
 
-            const result = formatOutlinerPaste(lineText, sel.active.character, clipboardText);
+            // Several cursors each get the clipboard from the editor's own paste: one plan
+            // covers one selection.
+            const plan = editor.selections.length === 1
+                ? planOutlinerPaste(lines, sel.start, sel.end, clipboardText)
+                : null;
 
-            if (!result) {
+            if (!plan) {
                 // Single-line or empty paste: fall through to default paste
                 void vscode.commands.executeCommand('editor.action.clipboardPasteAction');
                 return;
             }
 
-            // Replace the entire line with the formatted multi-line bullets
-            const line = editor.document.lineAt(sel.active.line);
+            // Replace the lines the selection touches with the formatted bullets. The selected
+            // text goes, as in any paste; an empty selection replaces its own line.
+            const replaceRange = new vscode.Range(
+                plan.startLine, 0,
+                plan.endLine, editor.document.lineAt(plan.endLine).text.length,
+            );
             void editor.edit(editBuilder => {
-                editBuilder.replace(line.range, result.text);
+                editBuilder.replace(replaceRange, plan.text);
             });
         }),
     );
