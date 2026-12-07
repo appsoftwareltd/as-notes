@@ -4,11 +4,30 @@ import type { BoardConfig } from './KanbanTypes.js';
 import { DEFAULT_BOARD_CONFIG, slugifyLane, slugifyBoard, RESERVED_LANES, ASSETS_DIR } from './KanbanTypes.js';
 import type { LogService } from './LogService.js';
 import { NO_OP_LOGGER } from './LogService.js';
+import { KanbanQueue, KanbanError, isNotFound, errorDetail } from './KanbanQueue.js';
 
 const CONFIG_FILE = 'board.yaml';
 
+const defaults = (name = ''): BoardConfig => ({ ...DEFAULT_BOARD_CONFIG, lanes: [...DEFAULT_BOARD_CONFIG.lanes], name });
+
+/** A board's board.yaml is there and cannot be read as a board's settings. It is never written over. */
+export class BoardConfigUnreadableError extends KanbanError {
+    constructor(slug: string, why: string) {
+        super(`The settings file of the kanban board "${slug}" (board.yaml) cannot be read, so nothing was saved to it. ${why} Correct the file, then try again.`);
+        this.name = 'BoardConfigUnreadableError';
+    }
+}
+
+/**
+ * The settings of the selected board, kept in its board.yaml.
+ *
+ * Every change reads the file, changes what it read, and writes it, in the kanban folder's
+ * queue (KanbanQueue): the file is also written by hand, by a sync client and by git, and what
+ * is in memory may be older than the file. A file that is there and cannot be read is an error
+ * told to the person: the defaults are never saved over it.
+ */
 export class KanbanBoardConfigStore {
-    private config: BoardConfig = { ...DEFAULT_BOARD_CONFIG, lanes: [...DEFAULT_BOARD_CONFIG.lanes] };
+    private config: BoardConfig = defaults();
     private boardSlug: string = '';
     private readonly kanbanUri: vscode.Uri;
     private readonly _onDidChange = new vscode.EventEmitter<void>();
@@ -25,143 +44,194 @@ export class KanbanBoardConfigStore {
         return this.boardSlug;
     }
 
-    /** URI for the current board directory. */
-    private get boardUri(): vscode.Uri {
-        return vscode.Uri.joinPath(this.kanbanUri, this.boardSlug);
+    private configUriOf(slug: string): vscode.Uri {
+        return vscode.Uri.joinPath(this.kanbanUri, slug, CONFIG_FILE);
     }
 
-    /** URI for board.yaml in the current board. */
-    private get configUri(): vscode.Uri {
-        return vscode.Uri.joinPath(this.boardUri, CONFIG_FILE);
+    /** Run `operation` after every file operation asked for in this kanban folder before it. */
+    private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+        return KanbanQueue.of(this.kanbanUri).run(operation);
+    }
+
+    /**
+     * Read a board's settings from its board.yaml. A board with no file yet, or an empty one,
+     * has the defaults. Throws BoardConfigUnreadableError when the file is there and is not a
+     * board's settings, and the disk's own error when the file cannot be read at all.
+     */
+    private async read(slug: string): Promise<BoardConfig> {
+        let text: string;
+        try {
+            text = new TextDecoder().decode(await vscode.workspace.fs.readFile(this.configUriOf(slug)));
+        } catch (err) {
+            if (isNotFound(err)) { return defaults(); }
+            throw err;
+        }
+        let loaded: unknown;
+        try {
+            loaded = parse(text);
+        } catch (err) {
+            this.logger.error('kanbanConfig', `board.yaml of "${slug}" does not parse: ${errorDetail(err)}`);
+            throw new BoardConfigUnreadableError(slug, 'It is not valid YAML: it may hold the marks of a merge conflict.');
+        }
+        if (loaded === null || loaded === undefined) { return defaults(); }
+        if (typeof loaded !== 'object' || Array.isArray(loaded)) {
+            throw new BoardConfigUnreadableError(slug, 'It does not hold a name and a list of lanes.');
+        }
+        const data = loaded as Record<string, unknown>;
+        const list = (key: string): string[] | undefined => {
+            const value = data[key];
+            if (value === undefined || value === null) { return undefined; }
+            if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' || typeof item === 'number')) {
+                throw new BoardConfigUnreadableError(slug, `Its "${key}" is not a list of names.`);
+            }
+            return value.map(String);
+        };
+        const config: BoardConfig = {
+            name: typeof data.name === 'string' || typeof data.name === 'number' ? String(data.name) : '',
+            lanes: list('lanes') ?? [...DEFAULT_BOARD_CONFIG.lanes],
+        };
+        const users = list('users');
+        const labels = list('labels');
+        if (users) { config.users = users; }
+        if (labels) { config.labels = labels; }
+        return config;
+    }
+
+    private async write(slug: string, config: BoardConfig): Promise<void> {
+        const content = new TextEncoder().encode(stringify(config, { lineWidth: 0 }));
+        await vscode.workspace.fs.writeFile(this.configUriOf(slug), content);
     }
 
     /** Select a board and load its config. */
-    async selectBoard(slug: string): Promise<void> {
-        this.boardSlug = slug;
-        await this.loadConfig();
+    selectBoard(slug: string): Promise<void> {
+        return this.enqueue(() => this.load(slug));
     }
 
-    /** Load config from board.yaml. */
-    private async loadConfig(): Promise<void> {
-        this.config = { ...DEFAULT_BOARD_CONFIG, lanes: [...DEFAULT_BOARD_CONFIG.lanes], name: '' };
-        if (!this.boardSlug) {
-            this._onDidChange.fire();
-            return;
-        }
-        try {
-            const content = await vscode.workspace.fs.readFile(this.configUri);
-            const text = new TextDecoder().decode(content);
-            const loaded = parse(text) as BoardConfig | null;
-            if (loaded?.lanes) {
-                this.config = {
-                    name: loaded.name || this.boardSlug,
-                    lanes: loaded.lanes,
-                    users: loaded.users,
-                    labels: loaded.labels,
-                };
-                this.logger.info('kanbanConfig', `Loaded config for board "${this.boardSlug}" with ${this.config.lanes.length} lanes`);
+    /** Read the selected board's settings again: its file may have been changed outside. */
+    reload(): Promise<void> {
+        return this.enqueue(() => this.load(this.boardSlug));
+    }
+
+    /**
+     * Load a board's settings and make it the selected board. The settings shown stay the last
+     * board's until the new ones are read. When the file cannot be read the board is shown with
+     * the default lanes, the person is told, and every change is refused until the file is right.
+     */
+    private async load(slug: string): Promise<void> {
+        let config = defaults();
+        if (slug) {
+            try {
+                config = await this.read(slug);
+                config.name ||= slug;
+                this.logger.info('kanbanConfig', `Loaded config for board "${slug}" with ${config.lanes.length} lanes`);
+            } catch (err) {
+                config = defaults(slug);
+                this.logger.error('kanbanConfig', `Could not read board.yaml of "${slug}": ${errorDetail(err)}`);
+                void vscode.window.showErrorMessage(err instanceof BoardConfigUnreadableError
+                    ? `AS Notes: ${err.message.replace('so nothing was saved to it', 'so the board is shown with the default lanes')}`
+                    : `AS Notes: The settings file of the kanban board "${slug}" (board.yaml) could not be read, so the board is shown with the default lanes. Nothing is saved to the file until it can be read.`);
             }
-        } catch {
-            this.logger.info('kanbanConfig', `No config found for board "${this.boardSlug}", using defaults`);
         }
+        this.boardSlug = slug;
+        this.config = config;
         this._onDidChange.fire();
+    }
+
+    /**
+     * Change the selected board's settings: read its file, change what was read, write it.
+     * `apply` returns false when there is nothing to change.
+     */
+    private change(apply: (config: BoardConfig) => boolean | void): Promise<void> {
+        return this.enqueue(async () => {
+            const slug = this.boardSlug;
+            if (!slug) { return; }
+            const config = await this.read(slug);
+            config.name ||= this.config.name || slug;
+            const changed = apply(config) !== false;
+            if (changed) { await this.write(slug, config); }
+            this.config = config;
+            this._onDidChange.fire();
+        });
     }
 
     /**
      * Create a new board: directory, lane subdirectories, assets directory, and board.yaml.
      * Returns the slugified board name.
      */
-    async createBoard(name: string): Promise<string> {
-        const slug = slugifyBoard(name);
-        if (!slug) { throw new Error('Invalid board name'); }
+    createBoard(name: string): Promise<string> {
+        return this.enqueue(async () => {
+            const slug = slugifyBoard(name);
+            if (!slug) { throw new Error('Invalid board name'); }
 
-        if ((await this.listBoards()).includes(slug)) {
-            throw new Error(`A board named "${slug}" already exists`);
-        }
+            if ((await this.listBoards()).includes(slug)) {
+                throw new Error(`A board named "${slug}" already exists`);
+            }
 
-        const boardDir = vscode.Uri.joinPath(this.kanbanUri, slug);
-        await vscode.workspace.fs.createDirectory(boardDir);
+            const boardDir = vscode.Uri.joinPath(this.kanbanUri, slug);
+            await vscode.workspace.fs.createDirectory(boardDir);
 
-        // Create lane directories
-        const lanes = [...DEFAULT_BOARD_CONFIG.lanes];
-        for (const lane of lanes) {
-            await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(boardDir, lane));
-        }
+            // Create lane directories
+            const lanes = [...DEFAULT_BOARD_CONFIG.lanes];
+            for (const lane of lanes) {
+                await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(boardDir, lane));
+            }
 
-        // Create assets directory
-        await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(boardDir, ASSETS_DIR));
+            // Create assets directory
+            await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(boardDir, ASSETS_DIR));
 
-        // Write board.yaml
-        const config: BoardConfig = { name, lanes };
-        const configUri = vscode.Uri.joinPath(boardDir, CONFIG_FILE);
-        await vscode.workspace.fs.writeFile(
-            configUri,
-            new TextEncoder().encode(stringify(config, { lineWidth: 0 })),
-        );
+            await this.write(slug, { name, lanes });
 
-        this.logger.info('kanbanConfig', `Created board "${name}" (${slug})`);
-        return slug;
+            this.logger.info('kanbanConfig', `Created board "${name}" (${slug})`);
+            return slug;
+        });
     }
 
     /** Rename a board: rename directory and update board.yaml name. */
-    async renameBoard(oldSlug: string, newName: string): Promise<string> {
-        const newSlug = slugifyBoard(newName);
-        if (!newSlug) { throw new Error('Invalid board name'); }
-        if (newSlug === oldSlug) {
-            // Just update the display name
-            if (this.boardSlug === oldSlug) {
-                this.config.name = newName;
-                await this.save();
+    renameBoard(oldSlug: string, newName: string): Promise<string> {
+        return this.enqueue(async () => {
+            const newSlug = slugifyBoard(newName);
+            if (!newSlug) { throw new Error('Invalid board name'); }
+            // Before anything is renamed: a file that cannot be read stays where and as it is
+            const config = await this.read(oldSlug);
+            config.name = newName;
+
+            if (newSlug !== oldSlug) {
+                const oldDir = vscode.Uri.joinPath(this.kanbanUri, oldSlug);
+                const newDir = vscode.Uri.joinPath(this.kanbanUri, newSlug);
+                await vscode.workspace.fs.rename(oldDir, newDir, { overwrite: false });
+                // The cards went with the folder: writes asked for before now go to the new one
+                KanbanQueue.of(this.kanbanUri).cards?.boardRenamed(oldSlug, newSlug);
             }
-            return oldSlug;
-        }
+            await this.write(newSlug, config);
 
-        const oldDir = vscode.Uri.joinPath(this.kanbanUri, oldSlug);
-        const newDir = vscode.Uri.joinPath(this.kanbanUri, newSlug);
-        await vscode.workspace.fs.rename(oldDir, newDir, { overwrite: false });
+            // If this was the active board, update the slug
+            if (this.boardSlug === oldSlug) {
+                this.boardSlug = newSlug;
+                this.config = config;
+                this._onDidChange.fire();
+            }
 
-        // Update board.yaml inside the renamed directory
-        const configUri = vscode.Uri.joinPath(newDir, CONFIG_FILE);
-        try {
-            const content = await vscode.workspace.fs.readFile(configUri);
-            const text = new TextDecoder().decode(content);
-            const loaded = parse(text) as BoardConfig;
-            loaded.name = newName;
-            await vscode.workspace.fs.writeFile(
-                configUri,
-                new TextEncoder().encode(stringify(loaded, { lineWidth: 0 })),
-            );
-        } catch {
-            // Config may not exist — create it
-            const config: BoardConfig = { name: newName, lanes: [...DEFAULT_BOARD_CONFIG.lanes] };
-            await vscode.workspace.fs.writeFile(
-                configUri,
-                new TextEncoder().encode(stringify(config, { lineWidth: 0 })),
-            );
-        }
-
-        // If this was the active board, update the slug
-        if (this.boardSlug === oldSlug) {
-            this.boardSlug = newSlug;
-            await this.loadConfig();
-        }
-
-        this.logger.info('kanbanConfig', `Renamed board "${oldSlug}" → "${newSlug}"`);
-        return newSlug;
+            this.logger.info('kanbanConfig', `Renamed board "${oldSlug}" → "${newSlug}"`);
+            return newSlug;
+        });
     }
 
     /** Delete a board and all its contents. */
-    async deleteBoard(slug: string): Promise<void> {
-        const boardDir = vscode.Uri.joinPath(this.kanbanUri, slug);
-        await vscode.workspace.fs.delete(boardDir, { recursive: true });
+    deleteBoard(slug: string): Promise<void> {
+        return this.enqueue(async () => {
+            const boardDir = vscode.Uri.joinPath(this.kanbanUri, slug);
+            await vscode.workspace.fs.delete(boardDir, { recursive: true });
+            // A card write asked for before now must not make the folder again
+            KanbanQueue.of(this.kanbanUri).cards?.boardDeleted(slug);
 
-        if (this.boardSlug === slug) {
-            this.boardSlug = '';
-            this.config = { ...DEFAULT_BOARD_CONFIG, lanes: [...DEFAULT_BOARD_CONFIG.lanes], name: '' };
-            this._onDidChange.fire();
-        }
+            if (this.boardSlug === slug) {
+                this.boardSlug = '';
+                this.config = defaults();
+                this._onDidChange.fire();
+            }
 
-        this.logger.info('kanbanConfig', `Deleted board "${slug}"`);
+            this.logger.info('kanbanConfig', `Deleted board "${slug}"`);
+        });
     }
 
     /** List all board slugs under kanban/. */
@@ -187,11 +257,10 @@ export class KanbanBoardConfigStore {
         for (const slug of slugs) {
             let displayName = slug;
             try {
-                const configUri = vscode.Uri.joinPath(this.kanbanUri, slug, CONFIG_FILE);
-                const content = await vscode.workspace.fs.readFile(configUri);
+                const content = await vscode.workspace.fs.readFile(this.configUriOf(slug));
                 const loaded = parse(new TextDecoder().decode(content)) as BoardConfig | null;
-                if (loaded?.name) { displayName = loaded.name; }
-            } catch { /* use slug as fallback */ }
+                if (typeof loaded?.name === 'string' && loaded.name) { displayName = loaded.name; }
+            } catch { /* a board is listed by its folder's name when its settings cannot be read */ }
             results.push({ slug, name: displayName });
         }
         return results;
@@ -201,100 +270,103 @@ export class KanbanBoardConfigStore {
         return this.config;
     }
 
-    async update(config: Partial<BoardConfig>): Promise<void> {
-        if (config.lanes !== undefined) { this.config.lanes = config.lanes; }
-        if (config.users !== undefined) { this.config.users = config.users; }
-        if (config.labels !== undefined) { this.config.labels = config.labels; }
-        if (config.name !== undefined) { this.config.name = config.name; }
-        await this.save();
-        this.logger.info('kanbanConfig', 'Board config updated');
-        this._onDidChange.fire();
+    addUser(name: string): Promise<void> {
+        return this.change((config) => {
+            if ((config.users ?? []).includes(name)) { return false; }
+            config.users = [...(config.users ?? []), name];
+        });
     }
 
-    async addUser(name: string): Promise<void> {
-        const users = this.config.users ?? [];
-        if (!users.includes(name)) {
-            this.config.users = [...users, name];
-            await this.save();
-            this._onDidChange.fire();
-        }
+    addLabel(name: string): Promise<void> {
+        return this.change((config) => {
+            if ((config.labels ?? []).includes(name)) { return false; }
+            config.labels = [...(config.labels ?? []), name];
+        });
     }
 
-    async addLabel(name: string): Promise<void> {
-        const labels = this.config.labels ?? [];
-        if (!labels.includes(name)) {
-            this.config.labels = [...labels, name];
-            await this.save();
-            this._onDidChange.fire();
-        }
+    /** Add a lane at the end of the board. */
+    addLane(slug: string): Promise<void> {
+        return this.change((config) => {
+            if (config.lanes.includes(slug)) { throw new KanbanError(`A lane named "${slug}" already exists.`); }
+            config.lanes.push(slug);
+        });
+    }
+
+    /** Take a lane off the board. Its cards and folder are the card store's. */
+    removeLane(slug: string): Promise<void> {
+        return this.change((config) => {
+            if (!config.lanes.includes(slug)) { return false; }
+            config.lanes = config.lanes.filter((lane) => lane !== slug);
+        });
+    }
+
+    /** Give a lane another name, in its place on the board. */
+    renameLane(oldSlug: string, newSlug: string): Promise<void> {
+        return this.change((config) => {
+            if (config.lanes.includes(newSlug)) { throw new KanbanError(`A lane named "${newSlug}" already exists.`); }
+            const at = config.lanes.indexOf(oldSlug);
+            if (at === -1) { config.lanes.push(newSlug); } else { config.lanes[at] = newSlug; }
+        });
+    }
+
+    /** Move a lane to the place of another. */
+    moveLane(source: string, target: string): Promise<void> {
+        return this.change((config) => {
+            const from = config.lanes.indexOf(source);
+            const to = config.lanes.indexOf(target);
+            if (from === -1 || to === -1 || from === to) { return false; }
+            const [moved] = config.lanes.splice(from, 1);
+            config.lanes.splice(to, 0, moved!);
+        });
     }
 
     /** Reconcile board.yaml lanes with actual directories on disk. */
-    async reconcileWithDirectories(dirs: string[]): Promise<void> {
-        let changed = false;
-        for (const dir of dirs) {
-            if (RESERVED_LANES.includes(dir) || dir === ASSETS_DIR) { continue; }
-            const slug = slugifyLane(dir);
-            if (!slug) { continue; }
-            if (!this.config.lanes.includes(slug)) {
-                this.config.lanes.push(slug);
-                changed = true;
-                this.logger.info('kanbanConfig', `Added discovered lane: ${slug}`);
+    reconcileWithDirectories(dirs: string[]): Promise<void> {
+        return this.change((config) => {
+            let changed = false;
+            for (const dir of dirs) {
+                if (RESERVED_LANES.includes(dir) || dir === ASSETS_DIR) { continue; }
+                const slug = slugifyLane(dir);
+                if (!slug) { continue; }
+                if (!config.lanes.includes(slug)) {
+                    config.lanes.push(slug);
+                    changed = true;
+                    this.logger.info('kanbanConfig', `Added discovered lane: ${slug}`);
+                }
             }
-        }
-        if (changed) {
-            await this.save();
-            this._onDidChange.fire();
-        }
+            return changed;
+        });
     }
 
     /** Scan card metadata and add unknown assignees/labels to config. */
-    async reconcileMetadata(cards: Array<{ assignee?: string; labels?: string[] }>): Promise<void> {
-        let changed = false;
-        const users = new Set(this.config.users ?? []);
-        const labels = new Set(this.config.labels ?? []);
-        for (const card of cards) {
-            if (card.assignee && !users.has(card.assignee)) {
-                users.add(card.assignee);
-                changed = true;
+    reconcileMetadata(cards: Array<{ assignee?: string; labels?: string[] }>): Promise<void> {
+        return this.change((config) => {
+            const users = new Set(config.users ?? []);
+            const labels = new Set(config.labels ?? []);
+            const before = users.size + labels.size;
+            for (const card of cards) {
+                if (card.assignee) { users.add(card.assignee); }
+                for (const label of card.labels ?? []) { labels.add(label); }
             }
-            if (card.labels) {
-                for (const label of card.labels) {
-                    if (!labels.has(label)) {
-                        labels.add(label);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if (changed) {
-            this.config.users = [...users];
-            this.config.labels = [...labels];
-            await this.save();
+            if (users.size + labels.size === before) { return false; }
+            config.users = [...users];
+            config.labels = [...labels];
             this.logger.info('kanbanConfig', 'Reconciled metadata — added missing users/labels');
-            this._onDidChange.fire();
-        }
+        });
     }
 
     /** Ensure lane directories exist for all configured lanes. */
     async ensureLaneDirectories(): Promise<void> {
         if (!this.boardSlug) { return; }
         for (const lane of this.config.lanes) {
-            const dirUri = vscode.Uri.joinPath(this.boardUri, lane);
-            try { await vscode.workspace.fs.createDirectory(dirUri); } catch { /* exists */ }
+            await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(this.kanbanUri, this.boardSlug, lane));
         }
     }
 
     /** Reset to empty state (no board selected). */
     clear(): void {
         this.boardSlug = '';
-        this.config = { ...DEFAULT_BOARD_CONFIG, lanes: [...DEFAULT_BOARD_CONFIG.lanes], name: '' };
+        this.config = defaults();
         this._onDidChange.fire();
-    }
-
-    private async save(): Promise<void> {
-        if (!this.boardSlug) { return; }
-        const content = new TextEncoder().encode(stringify(this.config, { lineWidth: 0 }));
-        await vscode.workspace.fs.writeFile(this.configUri, content);
     }
 }
