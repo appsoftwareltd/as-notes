@@ -3,6 +3,7 @@ import * as path from 'path';
 import type { IndexService, PageRow } from './IndexService.js';
 import { getPathDistance } from './PathUtils.js';
 import { toNotesRelativePath } from './NotesRootService.js';
+import { getActiveLogger } from './LogService.js';
 
 /**
  * Handles file resolution, existence checking, and creation for wikilink targets.
@@ -200,7 +201,12 @@ export class WikilinkFileService {
      * Navigate to a wikilink target file, creating it if it doesn't exist.
      * Uses index-aware resolution for global filename matching and alias support.
      *
-     * @param targetUri - Exact-case URI of the target `.md` file (used as fallback for creation)
+     * The index is derived and can be behind the disk (an encrypted note is never in it, a
+     * pulled or ignored file may not be yet), so "not resolved" does not mean "not there":
+     * the path about to be created is looked at itself, and a file that exists is opened as
+     * it is, never written over.
+     *
+     * @param targetUri - Exact-case URI of the target `.md` file (where a new file is created)
      * @param pageFileName - Display name for notifications
      * @param sourceUri - URI of the source document (for resolution context)
      */
@@ -216,17 +222,57 @@ export class WikilinkFileService {
             resolvedUri = result.uri;
         }
 
-        const exists = await this.fileExists(resolvedUri);
-
-        if (!exists) {
-            // No match found — create in source file's directory with exact case
-            await vscode.workspace.fs.writeFile(targetUri, new Uint8Array());
-            vscode.window.showInformationMessage(`Created ${pageFileName}.md`);
-            resolvedUri = targetUri;
+        if (!(await this.fileExists(resolvedUri))) {
+            // No match found: open what is at the creation path, or create it there.
+            const existing = await this.findInDirectory(targetUri);
+            if (existing) {
+                resolvedUri = existing;
+            } else {
+                if (!(await this.createEmptyFile(targetUri))) {
+                    getActiveLogger().error('fileService', `could not create ${targetUri.fsPath}: the workspace edit was not applied`);
+                    vscode.window.showErrorMessage(`AS Notes: ${pageFileName}.md could not be created.`);
+                    return;
+                }
+                vscode.window.showInformationMessage(`Created ${pageFileName}.md`);
+                resolvedUri = targetUri;
+            }
         }
 
         const document = await vscode.workspace.openTextDocument(resolvedUri);
         await vscode.window.showTextDocument(document);
+    }
+
+    /**
+     * The file at `uri`, or one in the same folder whose name differs only in case.
+     */
+    private async findInDirectory(uri: vscode.Uri): Promise<vscode.Uri | undefined> {
+        if (await this.fileExists(uri)) {
+            return uri;
+        }
+        const dir = path.dirname(uri.fsPath);
+        const nameLower = path.basename(uri.fsPath).toLowerCase();
+        let entries: [string, vscode.FileType][];
+        try {
+            entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(dir));
+        } catch {
+            // The folder is not there yet, so neither is the file.
+            return undefined;
+        }
+        const match = entries.find(([name]) => name.toLowerCase() === nameLower);
+        return match ? vscode.Uri.file(path.join(dir, match[0])) : undefined;
+    }
+
+    /**
+     * Create an empty file, leaving a file that is already there as it is. The edit, not a
+     * check made before it, decides: `ignoreIfExists` cannot replace a file that appeared
+     * meanwhile. (`overwrite` is left unset on purpose: VS Code reads `ignoreIfExists` only then.)
+     *
+     * @returns false when VS Code did not apply the edit
+     */
+    private async createEmptyFile(uri: vscode.Uri): Promise<boolean> {
+        const edit = new vscode.WorkspaceEdit();
+        edit.createFile(uri, { ignoreIfExists: true });
+        return vscode.workspace.applyEdit(edit);
     }
 
     /**
