@@ -571,19 +571,20 @@ export class IndexService {
     }
 
     /**
-     * Find distinct source pages containing links to any of the supplied page names.
+     * Find distinct source pages containing links to any of the supplied page names, whatever
+     * their case: `[[project]]` is a link to `Project.md`, as link resolution reads it.
      * Used to narrow rename refactors to only files that could contain matches.
      */
     findPagesLinkingToPageNames(pageNames: string[]): PageRow[] {
         this.ensureOpen();
         if (pageNames.length === 0) { return []; }
 
-        const placeholders = pageNames.map(() => '?').join(', ');
+        const placeholders = pageNames.map(() => 'LOWER(?)').join(', ');
         const result = this.db!.exec(
             `SELECT DISTINCT p.id, p.path, p.filename, p.title, p.mtime, p.indexed_at
              FROM pages p
              JOIN links l ON l.source_page_id = p.id
-             WHERE l.page_name IN (${placeholders})
+             WHERE LOWER(l.page_name) IN (${placeholders})
              ORDER BY p.path COLLATE NOCASE`,
             pageNames,
         );
@@ -631,7 +632,7 @@ export class IndexService {
         this.ensureOpen();
         // Update links referencing the old filename
         this.db!.run(
-            `UPDATE links SET page_name = ?, page_filename = ? WHERE page_filename = ?`,
+            `UPDATE links SET page_name = ?, page_filename = ? WHERE LOWER(page_filename) = LOWER(?)`,
             [newPageName, newPageFilename, oldPageFilename],
         );
     }

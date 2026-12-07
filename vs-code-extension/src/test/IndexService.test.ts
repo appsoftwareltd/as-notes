@@ -806,6 +806,18 @@ describe('IndexService — aliases', () => {
         expect(pages.map(p => p.path).sort()).toEqual(['notes/Other.md', 'notes/Source.md']);
     });
 
+    it('finds the pages that link to a name in another case, and renames those links', () => {
+        const pageId = service.upsertPage('notes/Source.md', 'Source.md', 'Source', 1000);
+        service.setLinksForPage(pageId, [
+            { page_name: 'project', page_filename: 'project.md', line: 0, start_col: 0, end_col: 12, context: '[[project]]', parent_link_id: null, depth: 0 },
+        ]);
+
+        expect(service.findPagesLinkingToPageNames(['Project']).map(p => p.path)).toEqual(['notes/Source.md']);
+
+        service.updateRename('Project.md', 'Plan', 'Plan.md');
+        expect(service.getLinksForPage(pageId).map(l => l.page_filename)).toEqual(['Plan.md']);
+    });
+
     it('should find pages by filename for subfolder resolution', () => {
         service.indexFileContent('notes/Page.md', 'Page.md', '# Page in notes', 1000);
         service.indexFileContent('archive/Page.md', 'Page.md', '# Page in archive', 1000);

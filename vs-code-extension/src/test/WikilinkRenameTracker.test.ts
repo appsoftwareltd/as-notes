@@ -331,6 +331,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         const wikilinkService = new WikilinkService();
@@ -369,7 +370,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
     });
 
     it('re-indexes the document when the user declines the rename', async () => {
-        const { tracker, document, indexService } = makeMocks();
+        const { tracker, document, indexScanner } = makeMocks();
 
         // User clicks No
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('No' as never);
@@ -385,17 +386,12 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
         await (tracker as unknown as { promptAndPerformRenames: Function })
             .promptAndPerformRenames(document, renames, 'sub/referencing.md');
 
-        // On decline, indexFileContent should be called with buffer text
-        expect(indexService.indexFileContent).toHaveBeenCalledWith(
-            'sub/referencing.md',
-            'referencing.md',
-            '[[NewName]]',
-            expect.any(Number),
-        );
+        // On decline, the buffer text is indexed, through the scanner's gate
+        expect(indexScanner.indexBuffer).toHaveBeenCalledWith(document, expect.any(Number));
     });
 
     it('re-indexes the document when the user dismisses the dialog', async () => {
-        const { tracker, document, indexService } = makeMocks();
+        const { tracker, document, indexScanner } = makeMocks();
 
         // User dismisses dialog (returns undefined)
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue(undefined as never);
@@ -412,16 +408,11 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
             .promptAndPerformRenames(document, renames, 'notes/page.md');
 
         // Dismissing is equivalent to declining — should still re-index
-        expect(indexService.indexFileContent).toHaveBeenCalledWith(
-            'notes/page.md',
-            'page.md',
-            '[[NewName]]',
-            expect.any(Number),
-        );
+        expect(indexScanner.indexBuffer).toHaveBeenCalledWith(document, expect.any(Number));
     });
 
     it('re-indexes the initiating document buffer when the user accepts the rename', async () => {
-        const { tracker, document, indexService } = makeMocks();
+        const { tracker, document, indexScanner } = makeMocks();
 
         // User clicks Yes
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
@@ -437,12 +428,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
         await (tracker as unknown as { promptAndPerformRenames: Function })
             .promptAndPerformRenames(document, renames, 'referencing.md');
 
-        expect(indexService.indexFileContent).toHaveBeenCalledWith(
-            'referencing.md',
-            'referencing.md',
-            '[[NewName]]',
-            expect.any(Number),
-        );
+        expect(indexScanner.indexBuffer).toHaveBeenCalledWith(document, expect.any(Number));
     });
 
     it('does not try to re-open the old source URI after the source page itself is renamed', async () => {
@@ -491,6 +477,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         const tracker = new WikilinkRenameTracker(
@@ -656,6 +643,7 @@ describe('WikilinkRenameTracker — merge on rename to existing', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         // Mock openTextDocument to return different content for old vs new files
@@ -731,30 +719,47 @@ describe('WikilinkRenameTracker — merge on rename to existing', () => {
         expect(vscode.workspace.applyEdit).toHaveBeenCalled();
     });
 
-    it('deletes source file after merge on accept', async () => {
-        const { tracker, document, renames } = makeMergeMocks();
+    it('moves the source file to the trash after merge on accept, and drops its page', async () => {
+        const { tracker, document, indexService, oldUri, renames } = makeMergeMocks();
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
+        vi.mocked(vscode.workspace.asRelativePath).mockImplementation(((uri: { fsPath: string }) => uri.fsPath) as never);
 
         await (tracker as unknown as { promptAndPerformRenames: Function })
             .promptAndPerformRenames(document, renames, 'referencing.md');
 
-        // The old file should be deleted after merge
-        expect(vscode.workspace.fs.delete).toHaveBeenCalled();
+        expect(vscode.workspace.fs.delete).toHaveBeenCalledWith(oldUri, { useTrash: true });
+        expect(indexService.removePage).toHaveBeenCalledWith('/notes/sub/OldName.md');
     });
 
-    it('performs full no-op when user declines a merge rename', async () => {
-        const { tracker, document, indexService, renames } = makeMergeMocks();
+    it('keeps the source file and says why when the merged text is not applied', async () => {
+        const { tracker, document, renames } = makeMergeMocks();
+        vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
+        vi.mocked(vscode.workspace.applyEdit).mockResolvedValueOnce(false);
+
+        await (tracker as unknown as { promptAndPerformRenames: Function })
+            .promptAndPerformRenames(document, renames, 'referencing.md');
+
+        expect(vscode.workspace.fs.delete).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+            'Rename failed: "NewName.md" could not be changed, so nothing was merged. "OldName.md" is as it was.',
+        );
+        expect(tracker.isRenaming).toBe(false);
+    });
+
+    it('changes no file when the user declines a merge, and indexes the document as it now reads', async () => {
+        const { tracker, document, indexScanner, renames } = makeMergeMocks();
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('No' as never);
 
         await (tracker as unknown as { promptAndPerformRenames: Function })
             .promptAndPerformRenames(document, renames, 'referencing.md');
 
-        // No file operations
+        // No file operations and no link updates
         expect(vscode.workspace.fs.rename).not.toHaveBeenCalled();
-        // No index update (full no-op for merge decline)
-        expect(indexService.indexFileContent).not.toHaveBeenCalled();
-        // No link updates (applyEdit not called for merge workspace edits)
-        // Note: applyEdit for workspace link replacement should not be called
+        expect(vscode.workspace.fs.delete).not.toHaveBeenCalled();
+        expect(vscode.workspace.applyEdit).not.toHaveBeenCalled();
+        // The link in the document now names the other page. With the old link left in the
+        // index, the next edit inside a link would ask the same question again.
+        expect(indexScanner.indexBuffer).toHaveBeenCalledWith(document, expect.any(Number));
     });
 
     it('does not show the old warning message when target exists', async () => {
@@ -834,6 +839,7 @@ describe('WikilinkRenameTracker — alias matching page own name', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         // Mock openTextDocument for merge content
@@ -970,6 +976,7 @@ describe('WikilinkRenameTracker — cross-directory merge detection', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         const oldFileContent = `---\ntitle: ${oldPageName}\n---\n\nOld content`;
@@ -1019,7 +1026,7 @@ describe('WikilinkRenameTracker — cross-directory merge detection', () => {
             .promptAndPerformRenames(document, renames, 'referencing.md');
 
         expect(vscode.workspace.fs.rename).not.toHaveBeenCalled();
-        expect(vscode.workspace.fs.delete).toHaveBeenCalledWith(oldUri);
+        expect(vscode.workspace.fs.delete).toHaveBeenCalledWith(oldUri, { useTrash: true });
         expect(vscode.workspace.applyEdit).toHaveBeenCalled();
     });
 
@@ -1100,6 +1107,7 @@ describe('WikilinkRenameTracker — progress notifications', () => {
 
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
+            indexBuffer: vi.fn().mockReturnValue(true),
         };
 
         const tracker = new WikilinkRenameTracker(
@@ -1141,14 +1149,14 @@ describe('WikilinkRenameTracker — progress notifications', () => {
     });
 });
 
-// ── No-save behaviour during merge and alias flows ────────────────────────────
+// ── What is saved during merge and alias flows ────────────────────────────────
 
-describe('WikilinkRenameTracker — no save() during merge flow', () => {
+describe('WikilinkRenameTracker — save() during merge flow', () => {
     beforeEach(() => {
         vi.clearAllMocks();
     });
 
-    it('does not save the target document after a merge', async () => {
+    it('saves the merged target, and not the source, before the source goes to the trash', async () => {
         const oldUri = { fsPath: '/notes/sub/OldName.md', toString: () => 'file:///notes/sub/OldName.md' };
         const newUri = { fsPath: '/notes/sub/NewName.md', toString: () => 'file:///notes/sub/NewName.md' };
         const documentUri = { fsPath: '/notes/referencing.md', toString: () => 'file:///notes/referencing.md' };
@@ -1204,7 +1212,7 @@ describe('WikilinkRenameTracker — no save() during merge flow', () => {
                 getPageById: vi.fn().mockReturnValue(undefined),
                 updateAliasRename: vi.fn(),
             } as never,
-            { indexFile: vi.fn().mockResolvedValue(undefined) } as never,
+            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true) } as never,
         );
 
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
@@ -1218,8 +1226,11 @@ describe('WikilinkRenameTracker — no save() during merge flow', () => {
                 endPosition: 11,
             }], 'referencing.md');
 
-        expect(targetSave).not.toHaveBeenCalled();
+        expect(targetSave).toHaveBeenCalledTimes(1);
         expect(sourceSave).not.toHaveBeenCalled();
+        expect(targetSave.mock.invocationCallOrder[0]).toBeLessThan(
+            vi.mocked(vscode.workspace.fs.delete).mock.invocationCallOrder[0],
+        );
     });
 });
 
@@ -1278,7 +1289,7 @@ describe('WikilinkRenameTracker — no save() during alias rename flow', () => {
                 getPageById: vi.fn().mockReturnValue(undefined),
                 updateAliasRename: vi.fn(),
             } as never,
-            { indexFile: vi.fn().mockResolvedValue(undefined) } as never,
+            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true) } as never,
         );
 
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);

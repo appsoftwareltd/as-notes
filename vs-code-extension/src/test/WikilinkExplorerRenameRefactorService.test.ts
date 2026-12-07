@@ -47,6 +47,9 @@ import * as vscode from 'vscode';
 import { WikilinkService } from 'as-notes-common';
 import { handleExplorerRenameRefactors } from '../WikilinkExplorerRenameRefactorService.js';
 
+/** The scanner's buffer indexing, for the tests that do not look at it. */
+let indexBuffer = vi.fn().mockReturnValue(true);
+
 describe('WikilinkExplorerRenameRefactorService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -76,6 +79,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             indexScanner: {
                 staleScan,
                 indexFile,
+                indexBuffer,
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -113,6 +117,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile,
+                indexBuffer,
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -213,7 +218,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
         vi.mocked(vscode.workspace.textDocuments).splice(0, vi.mocked(vscode.workspace.textDocuments).length, openDoc as never);
 
         const indexFile = vi.fn().mockResolvedValue(undefined);
-        const indexFileContent = vi.fn();
+        indexBuffer = vi.fn().mockReturnValue(true);
 
         await handleExplorerRenameRefactors({
             files: [{
@@ -226,22 +231,22 @@ describe('WikilinkExplorerRenameRefactorService', () => {
                 findPagesByFilename: vi.fn().mockReturnValue([{ id: 1, path: 'NewName.md', filename: 'NewName.md', title: 'NewName', mtime: 0, indexed_at: 0 }]),
                 findPagesLinkingToPageNames: vi.fn().mockReturnValue([{ id: 3, path: 'Ref.md', filename: 'Ref.md', title: 'Ref', mtime: 0, indexed_at: 0 }]),
                 removePage: vi.fn(),
-                indexFileContent,
             } as never,
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile,
+                indexBuffer,
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
             refreshProviders: vi.fn(),
         });
 
-        expect(indexFileContent).toHaveBeenCalledWith('Ref.md', 'Ref.md', '[[OldName]]', expect.any(Number));
+        expect(indexBuffer).toHaveBeenCalledWith(openDoc, expect.any(Number));
         expect(indexFile).not.toHaveBeenCalledWith(candidateUri);
     });
 
-    it('does not save the target document after an explorer merge', async () => {
+    it('saves the merged target, and not the source, before the source goes to the trash', async () => {
         const targetSave = vi.fn().mockResolvedValue(true);
         const sourceSave = vi.fn().mockResolvedValue(true);
 
@@ -276,7 +281,6 @@ describe('WikilinkExplorerRenameRefactorService', () => {
                 ]),
                 findPagesLinkingToPageNames: vi.fn().mockReturnValue([]),
                 removePage: vi.fn(),
-                indexFileContent: vi.fn(),
             } as never,
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
@@ -287,7 +291,14 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             refreshProviders: vi.fn(),
         });
 
-        expect(targetSave).not.toHaveBeenCalled();
+        expect(targetSave).toHaveBeenCalledTimes(1);
         expect(sourceSave).not.toHaveBeenCalled();
+        expect(vscode.workspace.fs.delete).toHaveBeenCalledWith(
+            expect.objectContaining({ fsPath: '/notes/NewName.md' }),
+            { useTrash: true },
+        );
+        expect(targetSave.mock.invocationCallOrder[0]).toBeLessThan(
+            vi.mocked(vscode.workspace.fs.delete).mock.invocationCallOrder[0],
+        );
     });
 });

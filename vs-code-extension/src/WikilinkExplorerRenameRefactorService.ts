@@ -1,14 +1,15 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { FrontMatterService, WikilinkService } from 'as-notes-common';
+import { WikilinkService } from 'as-notes-common';
 import type { IndexScanner } from './IndexScanner.js';
 import type { IndexService } from './IndexService.js';
 import {
     getExistingExplorerMergeTargets,
     pickUniqueExplorerMergeTarget,
 } from './WikilinkExplorerMergeService.js';
+import { formatLogError, getActiveLogger } from './LogService.js';
 import { toNotesRelativePath } from './NotesRootService.js';
-import { reindexWorkspaceUri, updateLinksInWorkspace } from './WikilinkRefactorService.js';
+import { mergePageInto, reindexWorkspaceUri, updateLinksInWorkspace } from './WikilinkRefactorService.js';
 import { withWikilinkRenameProgress } from './WikilinkRenameProgressService.js';
 import {
     collectFilenameRefactorOperations,
@@ -24,8 +25,8 @@ interface ExplorerRenameRefactorDeps {
     files: readonly ExplorerRenameFile[];
     renameTrackerIsRenaming: boolean;
     wikilinkService: WikilinkService;
-    indexService: Pick<IndexService, 'findPagesByFilename' | 'removePage' | 'findPagesLinkingToPageNames' | 'indexFileContent' | 'getAllPages'>;
-    indexScanner: Pick<IndexScanner, 'staleScan' | 'indexFile'>;
+    indexService: Pick<IndexService, 'findPagesByFilename' | 'removePage' | 'findPagesLinkingToPageNames' | 'getAllPages'>;
+    indexScanner: Pick<IndexScanner, 'staleScan' | 'indexFile' | 'indexBuffer'>;
     notesRootPath?: string;
     safeSaveToFile: () => boolean;
     refreshProviders: () => void;
@@ -36,7 +37,21 @@ function isMarkdownUri(uri: vscode.Uri): boolean {
     return ext === '.md' || ext === '.markdown';
 }
 
-export async function handleExplorerRenameRefactors({
+/**
+ * After files are renamed in the Explorer: offer to merge a page renamed onto the name of a
+ * page that exists, and to update the links to the renamed pages. A step that fails stops the
+ * rest, is logged, and is told to the person.
+ */
+export async function handleExplorerRenameRefactors(deps: ExplorerRenameRefactorDeps): Promise<void> {
+    try {
+        await runExplorerRenameRefactors(deps);
+    } catch (err) {
+        getActiveLogger().error('rename', `explorer rename refactor failed: ${formatLogError(err)}`);
+        vscode.window.showErrorMessage(`AS Notes: the rename was not finished. ${err instanceof Error ? err.message : String(err)}`);
+    }
+}
+
+async function runExplorerRenameRefactors({
     files,
     renameTrackerIsRenaming,
     wikilinkService,
@@ -84,27 +99,12 @@ export async function handleExplorerRenameRefactors({
             await withWikilinkRenameProgress('AS Notes: Applying rename updates', async (progress) => {
                 progress.report('Merging renamed page');
                 const targetUri = vscode.Uri.joinPath(rootUri, existingPage.path);
-                const sourceDoc = await vscode.workspace.openTextDocument(newUri);
-                const targetDoc = await vscode.workspace.openTextDocument(targetUri);
-
-                const mergedContent = new FrontMatterService().mergeDocuments(
-                    targetDoc.getText(),
-                    sourceDoc.getText(),
-                );
-
-                const edit = new vscode.WorkspaceEdit();
-                const fullRange = new vscode.Range(
-                    targetDoc.lineAt(0).range.start,
-                    targetDoc.lineAt(targetDoc.lineCount - 1).range.end,
-                );
-                edit.replace(targetUri, fullRange, mergedContent);
-                await vscode.workspace.applyEdit(edit);
+                await mergePageInto(newUri, targetUri);
 
                 progress.report('Refreshing index');
-                await vscode.workspace.fs.delete(newUri);
                 indexService.removePage(newPath);
                 try {
-                    await reindexWorkspaceUri(targetUri, { indexService, indexScanner, notesRootPath });
+                    await reindexWorkspaceUri(targetUri, { indexScanner });
                 } catch { /* best effort */ }
                 safeSaveToFile();
             });
@@ -161,22 +161,7 @@ export async function handleExplorerRenameRefactors({
 
         progress.report('Preparing rename operations');
         for (const merge of filenameRefactorPlan.fileMerges) {
-            const sourceDoc = await vscode.workspace.openTextDocument(merge.oldUri);
-            const targetDoc = await vscode.workspace.openTextDocument(merge.newUri);
-
-            const mergedContent = new FrontMatterService().mergeDocuments(
-                targetDoc.getText(),
-                sourceDoc.getText(),
-            );
-
-            const edit = new vscode.WorkspaceEdit();
-            const fullRange = new vscode.Range(
-                targetDoc.lineAt(0).range.start,
-                targetDoc.lineAt(targetDoc.lineCount - 1).range.end,
-            );
-            edit.replace(merge.newUri, fullRange, mergedContent);
-            await vscode.workspace.applyEdit(edit);
-            await vscode.workspace.fs.delete(merge.oldUri);
+            await mergePageInto(merge.oldUri, merge.newUri);
         }
 
         for (const rename of filenameRefactorPlan.fileRenames) {
@@ -190,20 +175,19 @@ export async function handleExplorerRenameRefactors({
         );
 
         progress.report('Updating links across workspace');
+        // Only the files the index says hold the links. With none there is nothing to rewrite:
+        // the rest of the workspace (encrypted notes, ignored files, files outside the notes
+        // root) is not searched.
         const affectedUris = await updateLinksInWorkspace(
             wikilinkService,
             linkRenames,
-            rewriteCandidateUris.length > 0 ? { candidateUris: rewriteCandidateUris } : undefined,
+            { candidateUris: rewriteCandidateUris },
         );
 
         progress.report('Refreshing index');
         for (const uri of affectedUris) {
             try {
-                await reindexWorkspaceUri(uri, {
-                    indexService,
-                    indexScanner,
-                    notesRootPath,
-                });
+                await reindexWorkspaceUri(uri, { indexScanner });
             } catch { /* best effort */ }
         }
         for (const merge of filenameRefactorPlan.fileMerges) {
@@ -212,11 +196,7 @@ export async function handleExplorerRenameRefactors({
                 : vscode.workspace.asRelativePath(merge.oldUri, false);
             indexService.removePage(oldPath);
             try {
-                await reindexWorkspaceUri(merge.newUri, {
-                    indexService,
-                    indexScanner,
-                    notesRootPath,
-                });
+                await reindexWorkspaceUri(merge.newUri, { indexScanner });
             } catch { /* best effort */ }
         }
         for (const rename of filenameRefactorPlan.fileRenames) {
@@ -225,11 +205,7 @@ export async function handleExplorerRenameRefactors({
                 : vscode.workspace.asRelativePath(rename.oldUri, false);
             indexService.removePage(oldPath);
             try {
-                await reindexWorkspaceUri(rename.newUri, {
-                    indexService,
-                    indexScanner,
-                    notesRootPath,
-                });
+                await reindexWorkspaceUri(rename.newUri, { indexScanner });
             } catch { /* best effort */ }
         }
         if (safeSaveToFile()) {

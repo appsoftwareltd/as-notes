@@ -6,7 +6,7 @@ import type { IndexScanner } from './IndexScanner.js';
 import { sanitiseFileName } from './PathUtils.js';
 import { FrontMatterService } from 'as-notes-common';
 import { toNotesRelativePath } from './NotesRootService.js';
-import { reindexWorkspaceUri, updateLinksInWorkspace } from './WikilinkRefactorService.js';
+import { mergePageInto, reindexWorkspaceUri, updateLinksInWorkspace } from './WikilinkRefactorService.js';
 import { withWikilinkRenameProgress } from './WikilinkRenameProgressService.js';
 import { type LogService, NO_OP_LOGGER, formatLogError } from './LogService.js';
 import {
@@ -505,12 +505,11 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         const choice = await vscode.window.showInformationMessage(message, 'Yes', 'No');
         if (choice !== 'Yes') {
             this.log.info('rename', `declined: ${renameDescriptions.join(', ')}`);
-            if (!hasMerges) {
-                // Re-index the document so any new/changed wikilinks are captured
-                const filename = relativePath.split('/').pop() ?? '';
-                this.indexService.indexFileContent(relativePath, filename, document.getText(), Date.now());
-                this._onDidDeclineRename.fire();
-            }
+            // Re-index the document so any new/changed wikilinks are captured. A declined merge
+            // too: the link now names the other page, and with the old link left in the index
+            // the next edit in a link would ask the same question again.
+            this.indexScanner.indexBuffer(document, Date.now());
+            this._onDidDeclineRename.fire();
             return;
         }
 
@@ -533,7 +532,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
                 // Process file merges (target already exists — merge content)
                 for (const fm of fileMerges) {
                     this.log.info('rename', `mergeFiles: ${vscode.workspace.asRelativePath(fm.oldUri)} → ${vscode.workspace.asRelativePath(fm.newUri)}`);
-                    await this.mergeFiles(fm.oldUri, fm.newUri);
+                    await mergePageInto(fm.oldUri, fm.newUri);
                     this.log.info('rename', 'mergeFiles: done');
                 }
 
@@ -562,9 +561,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
                 const affectedReferenceUris = await updateLinksInWorkspace(
                     this.wikilinkService,
                     renames.map(r => ({ oldPageName: r.oldPageName, newPageName: r.newPageName })),
-                    {
-                        candidateUris: rewriteCandidateUris.length > 0 ? rewriteCandidateUris : undefined,
-                    },
+                    { candidateUris: rewriteCandidateUris },
                 );
                 this.log.info('rename', `updateLinksInWorkspace: ${affectedReferenceUris.length} file(s) affected${affectedReferenceUris.length > 0 ? ': ' + affectedReferenceUris.map(u => vscode.workspace.asRelativePath(u)).join(', ') : ''}`);
 
@@ -618,32 +615,6 @@ export class WikilinkRenameTracker implements vscode.Disposable {
     }
 
     /**
-     * Merge source file content into target file, then delete the source.
-     * Front matter is merged (target priority), source body is appended.
-     */
-    private async mergeFiles(sourceUri: vscode.Uri, targetUri: vscode.Uri): Promise<void> {
-        const sourceDoc = await vscode.workspace.openTextDocument(sourceUri);
-        const targetDoc = await vscode.workspace.openTextDocument(targetUri);
-
-        const frontMatterService = new FrontMatterService();
-        const mergedContent = frontMatterService.mergeDocuments(
-            targetDoc.getText(),
-            sourceDoc.getText(),
-        );
-
-        const edit = new vscode.WorkspaceEdit();
-        const fullRange = new vscode.Range(
-            targetDoc.lineAt(0).range.start,
-            targetDoc.lineAt(targetDoc.lineCount - 1).range.end,
-        );
-        edit.replace(targetUri, fullRange, mergedContent);
-        await vscode.workspace.applyEdit(edit);
-
-        // Delete the source file
-        await vscode.workspace.fs.delete(sourceUri);
-    }
-
-    /**
      * After a rename operation, ensure the index is consistent by
      * re-indexing all files that were touched (the source document,
      * renamed files, and any files whose link text was updated).
@@ -674,26 +645,14 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         // Re-index the initiating document from its buffer unless its URI has
         // been replaced by a rename/merge during the operation.
         if (!replacedSourceUris.has(sourceDocument.uri.toString())) {
-            try {
-                const relativePath = this.notesRootUri
-                    ? toNotesRelativePath(this.notesRootUri.fsPath, sourceDocument.uri.fsPath)
-                    : vscode.workspace.asRelativePath(sourceDocument.uri, false);
-                const filename = sourceDocument.uri.fsPath.split(/[/\\]/).pop() ?? '';
-                this.indexService.indexFileContent(relativePath, filename, sourceDocument.getText(), Date.now());
-                indexedUris.add(sourceDocument.uri.toString());
-            } catch {
-                // Document may no longer be indexable
-            }
+            this.indexScanner.indexBuffer(sourceDocument, Date.now());
+            indexedUris.add(sourceDocument.uri.toString());
         }
 
         for (const uri of affectedReferenceUris) {
             if (!indexedUris.has(uri.toString())) {
                 try {
-                    await reindexWorkspaceUri(uri, {
-                        indexService: this.indexService,
-                        indexScanner: this.indexScanner,
-                        notesRootPath: this.notesRootUri?.fsPath,
-                    });
+                    await reindexWorkspaceUri(uri, { indexScanner: this.indexScanner });
                     indexedUris.add(uri.toString());
                 } catch {
                     // File may have been deleted or moved
@@ -702,13 +661,11 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         }
 
         for (const fm of fileMerges) {
+            // The merged source is in the trash: its page must not stay behind.
+            this.indexService.removePage(this.toRelativePath(fm.oldUri));
             if (!indexedUris.has(fm.newUri.toString())) {
                 try {
-                    await reindexWorkspaceUri(fm.newUri, {
-                        indexService: this.indexService,
-                        indexScanner: this.indexScanner,
-                        notesRootPath: this.notesRootUri?.fsPath,
-                    });
+                    await reindexWorkspaceUri(fm.newUri, { indexScanner: this.indexScanner });
                     indexedUris.add(fm.newUri.toString());
                 } catch {
                     // Target may not exist if merge failed
@@ -726,11 +683,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
                         : vscode.workspace.asRelativePath(fr.oldUri, false);
                     this.indexService.removePage(oldPath);
                     // Index at the new path
-                    await reindexWorkspaceUri(fr.newUri, {
-                        indexService: this.indexService,
-                        indexScanner: this.indexScanner,
-                        notesRootPath: this.notesRootUri?.fsPath,
-                    });
+                    await reindexWorkspaceUri(fr.newUri, { indexScanner: this.indexScanner });
                     indexedUris.add(fr.newUri.toString());
                 } catch {
                     // Target may not exist if rename failed
@@ -759,7 +712,8 @@ export class WikilinkRenameTracker implements vscode.Disposable {
                         const canonicalUri = vscode.Uri.joinPath(rootUri, canonicalPage.path);
                         if (!indexedUris.has(canonicalUri.toString())) {
                             try {
-                                await this.indexScanner.indexFile(canonicalUri);
+                                // From its editor: the new alias is in the buffer, not yet on disk.
+                                await reindexWorkspaceUri(canonicalUri, { indexScanner: this.indexScanner });
                                 indexedUris.add(canonicalUri.toString());
                             } catch {
                                 // Page may not exist
