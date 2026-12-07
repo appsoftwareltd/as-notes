@@ -55,19 +55,56 @@ export class FrontMatterService {
      */
     extractFrontMatter(content: string): string | null {
         const lines = content.split(/\r?\n/);
-        if (lines.length === 0 || lines[0].trim() !== '---') {
+        const closing = this.closingFenceIndex(lines);
+        if (closing === -1) {
             return null;
         }
+        // Return the block between the fences (exclusive of the --- lines)
+        return lines.slice(1, closing).join('\n');
+    }
 
-        // Find the closing ---
+    /**
+     * The index of the line that closes the front matter these lines start with, or -1 when
+     * they start with none.
+     *
+     * The closing `---` is at the start of its line: an indented `---` is text inside a value.
+     * The lines between must read as YAML (keys, list items, comments, indented text). A page
+     * that starts with a horizontal rule, has a paragraph and then another rule has no front
+     * matter, and keeps its paragraph.
+     */
+    private closingFenceIndex(lines: string[]): number {
+        if (lines.length === 0 || lines[0].trim() !== '---') {
+            return -1;
+        }
         for (let i = 1; i < lines.length; i++) {
-            if (lines[i].trim() === '---') {
-                // Return the block between the fences (exclusive of the --- lines)
-                return lines.slice(1, i).join('\n');
+            if (FrontMatterService.CLOSING_FENCE.test(lines[i])) {
+                return lines.slice(1, i).every(line => FrontMatterService.YAML_LINE.test(line)) ? i : -1;
             }
         }
+        return -1; // No closing fence found
+    }
 
-        return null; // No closing fence found
+    private static readonly CLOSING_FENCE = /^---\s*$/;
+    /** A line front matter can hold: blank, indented, a comment, a list item, the end of a flow value, or a key. */
+    private static readonly YAML_LINE = /^(\s|$|#|-(\s|$)|[\]}]|.*:(\s|$))/;
+    /** A key at the start of a line. Group 1 is the key, without the quotes YAML allows around it. */
+    private static readonly KEY_LINE = /^["']?(\w[\w-]*)["']?\s*:|^([^\s#-][^:]*?)\s*:(?:\s|$)/;
+    private static readonly LIST_ITEM = /^\s*-(?:\s+(.*))?$/;
+
+    /** The key a line starts, in lower case, or null when the line starts none. */
+    private keyOf(line: string): string | null {
+        const match = FrontMatterService.KEY_LINE.exec(line);
+        return match ? (match[1] ?? match[2]).replace(/^["']|["']$/g, '').toLowerCase() : null;
+    }
+
+    /**
+     * Front matter lines with the indentation of the first key removed from every line that has
+     * it. YAML allows a document that is indented as a whole, so ` public: false` under `---` is
+     * a key like any other. A line indented further than the first key stays indented.
+     */
+    private outdented(lines: string[]): string[] {
+        const pad = this.indentOfFirstKey(lines);
+        return pad ? lines.map(line => (line.startsWith(pad) ? line.slice(pad.length) : line)) : lines;
     }
 
     /**
@@ -77,18 +114,13 @@ export class FrontMatterService {
      */
     stripFrontMatter(content: string): string {
         const lines = content.split(/\r?\n/);
-        if (lines.length === 0 || lines[0].trim() !== '---') {
-            return content;
+        const closing = this.closingFenceIndex(lines);
+        if (closing === -1) {
+            return content; // No front matter, return as-is
         }
 
-        for (let i = 1; i < lines.length; i++) {
-            if (lines[i].trim() === '---') {
-                // Return everything after the closing fence
-                return lines.slice(i + 1).join('\n');
-            }
-        }
-
-        return content; // No closing fence found, return as-is
+        // Return everything after the closing fence
+        return lines.slice(closing + 1).join('\n');
     }
 
     /**
@@ -103,13 +135,13 @@ export class FrontMatterService {
         }
 
         const fields: FrontMatterFields = {};
-        const lines = frontMatter.split(/\r?\n/);
+        const lines = this.outdented(frontMatter.split(/\r?\n/));
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
 
             // Match top-level key: value pairs (not indented list items)
-            const kvMatch = line.match(/^(\w[\w-]*)\s*:\s*(.*)/);
+            const kvMatch = line.match(/^["']?(\w[\w-]*)["']?\s*:\s*(.*)/);
             if (!kvMatch) {
                 continue;
             }
@@ -182,13 +214,13 @@ export class FrontMatterService {
      * Parse the aliases field from a front matter block (without the --- fences).
      */
     private parseAliasesFromFrontMatter(frontMatter: string): string[] {
-        const lines = frontMatter.split(/\r?\n/);
+        const lines = this.outdented(frontMatter.split(/\r?\n/));
 
         // Find the aliases: line
         let aliasLineIndex = -1;
         let aliasLineContent = '';
         for (let i = 0; i < lines.length; i++) {
-            const match = lines[i].match(/^aliases\s*:\s*(.*)/);
+            const match = lines[i].match(/^["']?aliases["']?\s*:\s*(.*)/i);
             if (match) {
                 aliasLineIndex = i;
                 aliasLineContent = match[1].trim();
@@ -218,7 +250,7 @@ export class FrontMatterService {
             return cleaned ? [cleaned] : [];
         }
 
-        // List style: collect subsequent indented `- item` lines
+        // List style: collect the `- item` lines that follow, indented or not
         return this.parseListItems(lines, lineIndex + 1);
     }
 
@@ -226,31 +258,79 @@ export class FrontMatterService {
      * Parse an inline array like `[Alias One, Alias Two]`.
      */
     private parseInlineArray(value: string): string[] {
-        // Remove surrounding brackets
-        const inner = value.replace(/^\[/, '').replace(/\]$/, '');
+        const inner = this.splitInlineArray(value).inner;
         if (inner.trim().length === 0) {
             return [];
         }
 
-        return inner
-            .split(',')
+        return this.splitInlineItems(inner)
             .map(item => this.cleanAliasValue(item.trim()))
             .filter((item): item is string => item !== null && item.length > 0);
     }
 
     /**
+     * The parts of an inline array value: what is between the brackets, the closing bracket if
+     * there is one, and what follows it (a comment).
+     */
+    private splitInlineArray(value: string): { inner: string; closing: string; after: string } {
+        // The closing bracket is the first one outside a quoted item that only a comment follows
+        let itemStart = 1;
+        let i = 1;
+        while (i < value.length) {
+            const lead = value.slice(itemStart, i).trim().length === 0;
+            const quoted = lead ? this.readQuoted(value.slice(i)) : null;
+            if (quoted) {
+                i = value.length - quoted.rest.length;
+                continue;
+            }
+            if (value[i] === ',') {
+                itemStart = i + 1;
+            } else if (value[i] === ']' && /^\s*(#.*)?$/.test(value.slice(i + 1))) {
+                return { inner: value.slice(1, i), closing: ']', after: value.slice(i + 1) };
+            }
+            i++;
+        }
+        return { inner: value.slice(1), closing: '', after: '' };
+    }
+
+    /**
+     * Split the inside of an inline array at its commas. A comma inside a quoted item is part
+     * of the item. Each item is returned as written, with the spaces around it.
+     */
+    private splitInlineItems(inner: string): string[] {
+        const items: string[] = [];
+        let start = 0;
+        let i = 0;
+        while (i <= inner.length) {
+            // A quote opens only at the start of an item: "Reader's Log" holds an apostrophe, not a quote
+            const lead = inner.slice(start, i).trim().length === 0;
+            const quoted = lead && i < inner.length ? this.readQuoted(inner.slice(i)) : null;
+            if (quoted) {
+                i = inner.length - quoted.rest.length;
+            } else if (i === inner.length || inner[i] === ',') {
+                items.push(inner.slice(start, i));
+                start = ++i;
+            } else {
+                i++;
+            }
+        }
+        return items;
+    }
+
+    /**
      * Parse list-style items starting from the given line index.
-     * Collects lines matching `  - value` until a non-list line is hit.
+     * Collects lines matching `- value`, indented or not (YAML allows both), until a
+     * non-list line is hit.
      */
     private parseListItems(lines: string[], startIndex: number): string[] {
         const aliases: string[] = [];
 
         for (let i = startIndex; i < lines.length; i++) {
-            const match = lines[i].match(/^\s+-\s+(.*)/);
+            const match = lines[i].match(FrontMatterService.LIST_ITEM);
             if (!match) {
                 break; // End of list
             }
-            const cleaned = this.cleanAliasValue(match[1].trim());
+            const cleaned = this.cleanAliasValue((match[1] ?? '').trim());
             if (cleaned && cleaned.length > 0) {
                 aliases.push(cleaned);
             }
@@ -267,7 +347,7 @@ export class FrontMatterService {
      */
     private cleanAliasValue(value: string): string | null {
         // Strip surrounding quotes (single or double)
-        let cleaned = value.replace(/^["']|["']$/g, '');
+        let cleaned = this.unquote(value.trim());
         // Strip any [[ or ]] bracket syntax
         cleaned = cleaned.replace(/\[\[|\]\]/g, '');
         cleaned = cleaned.trim();
@@ -275,18 +355,151 @@ export class FrontMatterService {
     }
 
     /**
+     * A quoted scalar at the start of a raw value: its text, and what follows the closing quote.
+     * Null when the value does not start with a quote, or the quote never closes.
+     * Inside double quotes `\"` and `\\` are a quote and a backslash; inside single quotes `''`
+     * is an apostrophe.
+     */
+    private readQuoted(raw: string): { text: string; rest: string } | null {
+        const quote = raw[0];
+        if (quote !== '"' && quote !== "'") {
+            return null;
+        }
+        let text = '';
+        for (let i = 1; i < raw.length; i++) {
+            const ch = raw[i];
+            if (quote === '"' && ch === '\\' && (raw[i + 1] === '"' || raw[i + 1] === '\\')) {
+                text += raw[++i];
+            } else if (quote === "'" && ch === "'" && raw[i + 1] === "'") {
+                text += raw[++i];
+            } else if (ch === quote) {
+                return { text, rest: raw.slice(i + 1) };
+            } else {
+                text += ch;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The text of a scalar value: the inside of a pair of quotes (a comment may follow the
+     * closing quote), or the value as it is written. A quote without its pair is part of the
+     * text: `Why I said "no"` keeps both of its quotes.
+     */
+    private unquote(value: string): string {
+        const quoted = this.readQuoted(value);
+        return quoted && /^\s*(#.*)?$/.test(quoted.rest) ? quoted.text : value;
+    }
+
+    /** A plain (unquoted) value without the `# comment` that follows it. */
+    private withoutComment(value: string): string {
+        if (value.startsWith('"') || value.startsWith("'")) {
+            return value; // unquote() drops a comment after the closing quote
+        }
+        const at = value.search(/(^|\s)#/);
+        return at === -1 ? value : value.slice(0, at).trimEnd();
+    }
+
+    /**
      * Parse a boolean value from a YAML string.
-     * Recognises `true`, `false`, `yes`, `no` (case-insensitive).
+     * Recognises every YAML spelling, in any case: `true`, `yes`, `on`, `y` and `false`, `no`,
+     * `off`, `n`, plain or in quotes, with or without a comment after it.
      */
     private parseBooleanValue(value: string): boolean | undefined {
-        const lower = value.toLowerCase();
-        if (lower === 'true' || lower === 'yes') {
+        const lower = this.unquote(this.withoutComment(value)).trim().toLowerCase();
+        if (lower === 'true' || lower === 'yes' || lower === 'on' || lower === 'y') {
             return true;
         }
-        if (lower === 'false' || lower === 'no') {
+        if (lower === 'false' || lower === 'no' || lower === 'off' || lower === 'n') {
             return false;
         }
         return undefined;
+    }
+
+    /** Whether a raw value is YAML's "no value": nothing, a comment alone, `~` or `null`. */
+    private isEmptyValue(value: string): boolean {
+        const plain = this.withoutComment(value).trim().toLowerCase();
+        return !/^["']/.test(value.trim()) && (plain === '' || plain === '~' || plain === 'null');
+    }
+
+    /**
+     * Front matter values this parser cannot read as true or false, in words for the person who
+     * wrote the page. Empty when every flag is readable or absent.
+     *
+     * `parseFrontMatterFields` leaves an unreadable flag undefined, which a caller then treats
+     * as "not set". For `public` and `draft` that would publish a page its writer marked
+     * private, so the publisher asks here first and stops on any answer.
+     *
+     * Reported: a value that is no YAML boolean (`public: maybe`), a flag given twice with
+     * different values, a flag indented under another key or out of line with the keys around
+     * it, and a flag in a block that looks like front matter but is not read as front matter
+     * (it does not start on the first line, is never closed, or holds a line that is not YAML).
+     *
+     * @param content - The whole markdown file.
+     * @param keys - The flags to check, in lower case.
+     */
+    findUnreadableFlags(content: string, keys: string[] = ['public', 'draft']): string[] {
+        const lines = content.split(/\r?\n/);
+        const opening = lines.findIndex(line => line.trim().length > 0);
+        if (opening === -1 || lines[opening].trim() !== '---') {
+            return [];
+        }
+
+        let closing = -1;
+        for (let i = opening + 1; i < lines.length && closing === -1; i++) {
+            if (FrontMatterService.CLOSING_FENCE.test(lines[i])) {
+                closing = i;
+            }
+        }
+        // Without a closing fence, the lines up to the first blank one are what was meant as front matter
+        const blank = lines.findIndex((line, i) => i > opening && line.trim().length === 0);
+        const end = closing !== -1 ? closing : blank !== -1 ? blank : lines.length;
+        const block = lines.slice(opening + 1, end);
+
+        const flag = new RegExp(`^(\\s*)["']?(${keys.join('|')})["']?\\s*:\\s*(.*)$`, 'i');
+        const named = block
+            .map((line, i) => ({ match: flag.exec(line), lineNumber: opening + 2 + i }))
+            .filter((entry): entry is { match: RegExpExecArray; lineNumber: number } => entry.match !== null);
+        if (named.length === 0) {
+            return [];
+        }
+        const names = [...new Set(named.map(entry => `"${entry.match[2].toLowerCase()}"`))].join(' and ');
+
+        if (opening > 0) {
+            return [`${names} is set in a block that does not start on the first line, so it is not read as front matter. Move the opening "---" to line 1.`];
+        }
+        if (closing === -1) {
+            return [`${names} is set after an opening "---", but no "---" line closes the front matter. Add a line with only "---" after the last key.`];
+        }
+        const stray = block.findIndex(line => !FrontMatterService.YAML_LINE.test(line));
+        if (stray !== -1) {
+            return [`${names} is set, but line ${stray + 2} ("${block[stray].trim()}") is not a "key: value" line, so the block is not read as front matter. Fix or remove that line.`];
+        }
+
+        const problems: string[] = [];
+        const first = block.find(line => line.trim().length > 0 && !line.trimStart().startsWith('#'))!;
+        const pad = first.length - first.trimStart().length;
+        const seen = new Map<string, boolean>();
+        for (const { match, lineNumber } of named) {
+            const key = match[2].toLowerCase();
+            const raw = match[3].trim();
+            if (match[1].length !== pad) {
+                problems.push(`"${key}" on line ${lineNumber} is indented differently from the first key, so it is not read. Start it in the same column.`);
+                continue;
+            }
+            if (this.isEmptyValue(raw)) {
+                continue; // No value: the flag is not set
+            }
+            const value = this.parseBooleanValue(raw);
+            if (value === undefined) {
+                problems.push(`"${key}: ${raw}" on line ${lineNumber} is not a value that can be read. Write true or false.`);
+            } else if (seen.has(key) && seen.get(key) !== value) {
+                problems.push(`"${key}" is set to both true and false (line ${lineNumber}). Keep one.`);
+            } else {
+                seen.set(key, value);
+            }
+        }
+        return problems;
     }
 
     /**
@@ -296,15 +509,19 @@ export class FrontMatterService {
         if (value.length === 0) {
             return undefined;
         }
-        // Strip surrounding quotes (single or double)
-        return value.replace(/^["']|["']$/g, '').trim() || undefined;
+        // Strip surrounding quotes (single or double), in pairs only
+        return this.unquote(value).trim() || undefined;
     }
 
     /**
-     * Parse a numeric value.
+     * Parse a numeric value, plain or in quotes, with or without a comment after it.
      */
     private parseNumberValue(value: string): number | undefined {
-        const num = Number(value);
+        const text = this.unquote(this.withoutComment(value)).trim();
+        if (text.length === 0) {
+            return undefined;
+        }
+        const num = Number(text);
         return Number.isFinite(num) ? num : undefined;
     }
 
@@ -319,26 +536,18 @@ export class FrontMatterService {
     updateAlias(content: string, oldAlias: string, newAlias: string): string | null {
         // Splitting on "\n" alone leaves each line its own "\r"
         const lines = content.split('\n');
-        if (lines.length === 0 || lines[0].trim() !== '---') {
-            return null;
-        }
-
-        // Find closing fence
-        let closingIndex = -1;
-        for (let i = 1; i < lines.length; i++) {
-            if (lines[i].trim() === '---') {
-                closingIndex = i;
-                break;
-            }
-        }
+        const closingIndex = this.closingFenceIndex(lines);
         if (closingIndex === -1) {
             return null;
         }
 
-        // Find the aliases: line within the front matter
+        // Find the aliases: line within the front matter, at the indentation of the first key
+        const block = lines.slice(1, closingIndex);
+        const pad = this.indentOfFirstKey(block);
+        const aliasLine = new RegExp(`^(${pad}["']?(aliases)["']?\\s*:\\s*)(.*?)(\\s*)$`, 'i');
         let aliasLineIndex = -1;
         for (let i = 1; i < closingIndex; i++) {
-            if (lines[i].match(/^aliases\s*:/)) {
+            if (aliasLine.test(lines[i])) {
                 aliasLineIndex = i;
                 break;
             }
@@ -347,24 +556,24 @@ export class FrontMatterService {
             return null;
         }
 
-        const [, key, value, tail] = lines[aliasLineIndex].match(/^(aliases\s*:\s*)(.*?)(\s*)$/)!;
+        const [, key, keyName, value, tail] = lines[aliasLineIndex].match(aliasLine)!;
 
         // Inline array format: aliases: [Alias One, Alias Two]
         if (value.startsWith('[')) {
-            const closing = value.endsWith(']') ? ']' : '';
-            const items = value.slice(1, value.length - closing.length).split(',');
+            const { inner, closing, after } = this.splitInlineArray(value);
+            const items = this.splitInlineItems(inner);
             const at = items.findIndex(item => this.cleanAliasValue(item.trim()) === oldAlias);
             if (at === -1) {
                 return null; // oldAlias not found
             }
             if (newAlias.includes(',')) {
                 const aliases = this.parseInlineArray(value);
-                const list = aliases.map(alias => `  - ${alias === oldAlias ? newAlias : alias}${tail}`);
-                lines.splice(aliasLineIndex, 1, `aliases:${tail}`, ...list);
+                const list = aliases.map(alias => `${pad}  - ${this.formatAliasValue(alias === oldAlias ? newAlias : alias, '', false)}${tail}`);
+                lines.splice(aliasLineIndex, 1, `${pad}${keyName}:${tail}`, ...list);
                 return lines.join('\n');
             }
-            items[at] = this.replaceAliasValue(items[at], newAlias);
-            lines[aliasLineIndex] = `${key}[${items.join(',')}${closing}${tail}`;
+            items[at] = this.replaceAliasValue(items[at], newAlias, true);
+            lines[aliasLineIndex] = `${key}[${items.join(',')}${closing}${after}${tail}`;
             return lines.join('\n');
         }
 
@@ -373,18 +582,18 @@ export class FrontMatterService {
             if (this.cleanAliasValue(value) !== oldAlias) {
                 return null;
             }
-            lines[aliasLineIndex] = key + this.replaceAliasValue(value, newAlias) + tail;
+            lines[aliasLineIndex] = key + this.replaceAliasValue(value, newAlias, false) + tail;
             return lines.join('\n');
         }
 
         // List style: find the matching `- oldAlias` line
         for (let i = aliasLineIndex + 1; i < closingIndex; i++) {
-            const match = lines[i].match(/^(\s+-\s+)(.*?)(\s*)$/);
+            const match = lines[i].match(/^(\s*-\s+)(.*?)(\s*)$/);
             if (!match) {
                 break;
             }
             if (this.cleanAliasValue(match[2]) === oldAlias) {
-                lines[i] = match[1] + newAlias + match[3];
+                lines[i] = match[1] + this.replaceAliasValue(match[2], newAlias, false) + match[3];
                 return lines.join('\n');
             }
         }
@@ -392,10 +601,43 @@ export class FrontMatterService {
         return null; // alias not found
     }
 
-    /** Put a new alias in place of a raw value, keeping the spaces and quotes around it. */
-    private replaceAliasValue(raw: string, alias: string): string {
-        const [, before, , after] = raw.match(/^(\s*["']?)(.*?)(["']?\s*)$/)!;
-        return before + alias + after;
+    /** The indentation of the first key of a front matter block: empty unless the whole block is indented. */
+    private indentOfFirstKey(block: string[]): string {
+        const first = block.find(line => line.trim().length > 0 && !line.trimStart().startsWith('#'));
+        return first ? first.slice(0, first.length - first.trimStart().length) : '';
+    }
+
+    /**
+     * Put a new alias in place of a raw value, keeping the spaces and the kind of quotes around
+     * it. A value that had no quotes gets them when the new alias would not read back without.
+     */
+    private replaceAliasValue(raw: string, alias: string, inline: boolean): string {
+        const [, before, body, after] = raw.match(/^(\s*)(.*?)(\s*)$/)!;
+        const quoted = this.readQuoted(body);
+        const style = quoted && quoted.rest.length === 0 ? (body[0] as '"' | "'") : '';
+        return before + this.formatAliasValue(alias, style, inline) + after;
+    }
+
+    /**
+     * An alias as it is written in front matter, so that reading it gives the alias back:
+     * plain where YAML reads a plain value as this text, otherwise in quotes. `'90s Music`,
+     * `[Draft] Plan`, `"Quoted"` and `Note: one` all need quotes.
+     *
+     * @param style - The quotes the value has now (`"` or `'`), or '' for none.
+     * @param inline - Whether the value is an item of an inline array, where `,[]{}` end it.
+     */
+    private formatAliasValue(alias: string, style: '' | '"' | "'", inline: boolean): string {
+        if (style === '"') {
+            return `"${alias.replace(/[\\"]/g, '\\$&')}"`;
+        }
+        const plain = style === ''
+            && alias.length > 0
+            && alias === alias.trim()
+            && !/^[\[\]{},"'#&*!|>%@`]/.test(alias)
+            && !/^[-?:](\s|$)/.test(alias)
+            && !/:(\s|$)|\s#/.test(alias)
+            && !(inline && /[,[\]{}]/.test(alias));
+        return plain ? alias : `'${alias.replace(/'/g, "''")}'`;
     }
 
     /**
@@ -496,7 +738,7 @@ export class FrontMatterService {
                 // Append alias block
                 resultLines.push('aliases:');
                 for (const alias of mergedAliases) {
-                    resultLines.push(`  - ${alias}`);
+                    resultLines.push(`  - ${this.formatAliasValue(alias, '', false)}`);
                 }
             }
         }
@@ -505,24 +747,20 @@ export class FrontMatterService {
     }
 
     /**
-     * Parse front matter into entries: each entry has a key and its raw lines
-     * (including any indented continuation lines like list items).
+     * Parse front matter into entries: each entry has a key and its raw lines. The lines after
+     * a key line, up to the next key line, belong to it: list items (indented or not), the text
+     * of a longer value, comments.
      */
     private parseFrontMatterEntries(frontMatter: string): { key: string; lines: string[] }[] {
         const lines = frontMatter.split(/\r?\n/);
         const entries: { key: string; lines: string[] }[] = [];
 
-        for (let i = 0; i < lines.length; i++) {
-            const kvMatch = lines[i].match(/^(\w[\w-]*)\s*:/);
-            if (kvMatch) {
-                const key = kvMatch[1].toLowerCase();
-                const entryLines = [lines[i]];
-                // Collect indented continuation lines (list items, etc.)
-                while (i + 1 < lines.length && /^\s+/.test(lines[i + 1]) && !lines[i + 1].match(/^(\w[\w-]*)\s*:/)) {
-                    i++;
-                    entryLines.push(lines[i]);
-                }
-                entries.push({ key, lines: entryLines });
+        for (const line of lines) {
+            const key = this.keyOf(line);
+            if (key !== null) {
+                entries.push({ key, lines: [line] });
+            } else if (entries.length > 0) {
+                entries[entries.length - 1].lines.push(line);
             }
         }
 
@@ -537,23 +775,23 @@ export class FrontMatterService {
         // Find alias key line
         let aliasStart = -1;
         for (let i = 0; i < lines.length; i++) {
-            if (lines[i].match(/^aliases\s*:/)) {
+            if (this.keyOf(lines[i]) === 'aliases') {
                 aliasStart = i;
                 break;
             }
         }
         if (aliasStart === -1) { return; }
 
-        // Find end of alias block (next top-level key or end)
+        // Find end of alias block: its list items, indented or not, and other indented lines
         let aliasEnd = aliasStart + 1;
-        while (aliasEnd < lines.length && /^\s+/.test(lines[aliasEnd])) {
+        while (aliasEnd < lines.length && (/^\s+/.test(lines[aliasEnd]) || FrontMatterService.LIST_ITEM.test(lines[aliasEnd]))) {
             aliasEnd++;
         }
 
         // Build replacement lines
         const replacementLines = ['aliases:'];
         for (const alias of mergedAliases) {
-            replacementLines.push(`  - ${alias}`);
+            replacementLines.push(`  - ${this.formatAliasValue(alias, '', false)}`);
         }
 
         lines.splice(aliasStart, aliasEnd - aliasStart, ...replacementLines);

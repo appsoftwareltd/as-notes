@@ -446,3 +446,152 @@ describe('FrontMatterService - mergeDocuments', () => {
         expect(result).not.toMatch(/\n\n\n/);
     });
 });
+
+describe('FrontMatterService: values as YAML writes them', () => {
+    const service = new FrontMatterService();
+    const fields = (...lines: string[]) => service.parseFrontMatterFields(['---', ...lines, '---', 'Body'].join('\n'));
+
+    it('reads true and false in quotes, with a comment after them, and as yes, no, on and off', () => {
+        for (const value of ['false # keep private', '"false"', "'false'", 'off', 'Off', 'NO', 'n', '"no"  # later', 'False\t# tab before the comment']) {
+            expect(fields(`public: ${value}`).public, value).toBe(false);
+        }
+        for (const value of ['true  # not ready', '"true"', "'True'", 'on', 'ON', 'y', 'Yes # for now']) {
+            expect(fields(`draft: ${value}`).draft, value).toBe(true);
+        }
+    });
+
+    it('reads a key in quotes, and keys in front matter that is indented as a whole', () => {
+        expect(fields('"public": false').public).toBe(false);
+        expect(fields(' public: false', ' title: Indented').public).toBe(false);
+        expect(fields(' public: false', ' title: Indented').title).toBe('Indented');
+    });
+
+    it('leaves a flag undefined when its value is not a boolean, and says so', () => {
+        const page = '---\npublic: maybe\n---\nBody';
+        expect(service.parseFrontMatterFields(page).public).toBeUndefined();
+        expect(service.findUnreadableFlags(page)).toEqual(['"public: maybe" on line 2 is not a value that can be read. Write true or false.']);
+    });
+
+    it('reports nothing for flags it can read, flags with no value and pages with no flags', () => {
+        for (const page of [
+            '---\npublic: false # keep private\ndraft: "true"\n---\nBody',
+            '---\npublic:\ndraft: # to decide\n---\nBody',
+            '---\npublic: ~\ndraft: null\n---\nBody',
+            '---\ntitle: Sample\n---\nBody',
+            'No front matter\n\npublic: maybe\n',
+            '---\n\nA paragraph between two rules.\n\n---\nBody',
+            '',
+        ]) {
+            expect(service.findUnreadableFlags(page), page).toEqual([]);
+        }
+    });
+
+    it('reports a flag that is not read because of where it is written', () => {
+        // Indented under, or out of line with, the keys around it
+        expect(service.findUnreadableFlags('---\ntitle: Sample\n public: false\n---\nBody')).toHaveLength(1);
+        expect(service.findUnreadableFlags('---\nsharing:\n  public: false\n---\nBody')).toHaveLength(1);
+        // Front matter that never closes, or closes on an indented line
+        expect(service.findUnreadableFlags('---\npublic: false\n\nBody')[0]).toContain('no "---" line closes');
+        expect(service.findUnreadableFlags('---\npublic: false\n ---\nBody')[0]).toContain('no "---" line closes');
+        // A line that is not YAML, so the block is not front matter
+        expect(service.findUnreadableFlags('---\npublic: false\nsome stray words\n---\nBody')[0]).toContain('line 3 ("some stray words")');
+        // Front matter under a blank first line
+        expect(service.findUnreadableFlags('\n---\ndraft: true\n---\nBody')[0]).toContain('does not start on the first line');
+        // Both values
+        expect(service.findUnreadableFlags('---\npublic: true\npublic: false\n---\nBody')[0]).toContain('both true and false');
+    });
+
+    it('checks only the flags it is asked about', () => {
+        const page = '---\nretina: sometimes\npublic: maybe\n---\nBody';
+        expect(service.findUnreadableFlags(page, ['retina'])).toEqual(['"retina: sometimes" on line 2 is not a value that can be read. Write true or false.']);
+    });
+
+    it('strips quotes from a string only when they are a pair', () => {
+        expect(fields('title: Why I stopped saying "no"').title).toBe('Why I stopped saying "no"');
+        expect(fields("title: 'Tis the season").title).toBe("'Tis the season");
+        expect(fields('title: "Closed" and "open').title).toBe('"Closed" and "open');
+        expect(fields('title: "A pair"').title).toBe('A pair');
+        expect(fields('title: "A pair" # with a comment').title).toBe('A pair');
+        expect(fields("title: 'It''s here'").title).toBe("It's here");
+        expect(fields('title: "Say \\"hello\\""').title).toBe('Say "hello"');
+        // A plain value keeps what looks like a comment: "Issue #5" is a title
+        expect(fields('title: Issue #5 fixed').title).toBe('Issue #5 fixed');
+    });
+
+    it('reads an order with a comment or quotes, and none from an empty value', () => {
+        expect(fields('order: 2 # second').order).toBe(2);
+        expect(fields('order: "3"').order).toBe(3);
+        expect(fields('order:').order).toBeUndefined();
+    });
+
+    it('closes front matter on a "---" at the start of a line only', () => {
+        const page = '---\ndescription: |\n  first\n  ---\n  second\npublic: false\n---\nBody';
+        expect(service.parseFrontMatterFields(page).public).toBe(false);
+        expect(service.stripFrontMatter(page)).toBe('Body');
+        expect(service.extractFrontMatter(page)).toBe('description: |\n  first\n  ---\n  second\npublic: false');
+    });
+
+    it('keeps the text between two rules at the top of a page that has no front matter', () => {
+        const page = '---\n\nAn opening paragraph.\n\n---\n\nThe rest.';
+        expect(service.stripFrontMatter(page)).toBe(page);
+        expect(service.extractFrontMatter(page)).toBeNull();
+        expect(service.parseFrontMatterFields(page)).toEqual({});
+    });
+});
+
+describe('FrontMatterService: aliases as YAML writes them', () => {
+    const service = new FrontMatterService();
+
+    it('reads a list that is not indented', () => {
+        const page = '---\naliases:\n- One\n- Two\ntitle: Sample\n---\nBody';
+        expect(service.parseAliases(page)).toEqual(['One', 'Two']);
+        expect(service.updateAlias(page, 'Two', 'Three')).toBe('---\naliases:\n- One\n- Three\ntitle: Sample\n---\nBody');
+    });
+
+    it('reads the key in any case, and keeps its case when writing', () => {
+        expect(service.parseAliases('---\nAliases: [One]\n---\n')).toEqual(['One']);
+        expect(service.updateAlias('---\nAliases: [One]\n---\n', 'One', 'Two')).toBe('---\nAliases: [Two]\n---\n');
+        expect(service.updateAlias('---\nAliases: [One, Two]\n---\n', 'One', 'A, B')).toBe('---\nAliases:\n  - A, B\n  - Two\n---\n');
+    });
+
+    it('writes an alias so that it reads back, in quotes where a plain value would not', () => {
+        const list = '---\naliases:\n  - Old\n  - Other\n---\n';
+        const single = '---\naliases: Old\n---\n';
+        const inline = '---\naliases: [Old, Other]\n---\n';
+        for (const alias of ["'90s Music", 'The "Plan"', '[Draft] Plan', '"Quoted"', 'Note: one', '# Heading', 'C#', "It's", '- dash', 'back\\slash']) {
+            expect(service.parseAliases(service.updateAlias(list, 'Old', alias)!), alias).toEqual([alias, 'Other']);
+            expect(service.parseAliases(service.updateAlias(single, 'Old', alias)!), alias).toEqual([alias]);
+            expect(service.parseAliases(service.updateAlias(inline, 'Old', alias)!), alias).toEqual([alias, 'Other']);
+        }
+        expect(service.updateAlias(single, 'Old', '[Draft] Plan')).toBe("---\naliases: '[Draft] Plan'\n---\n");
+        expect(service.updateAlias(list, 'Old', "'90s Music")).toBe("---\naliases:\n  - '''90s Music'\n  - Other\n---\n");
+        // A value that needs no quotes gets none
+        expect(service.updateAlias(list, 'Old', 'The "Plan"')).toBe('---\naliases:\n  - The "Plan"\n  - Other\n---\n');
+    });
+
+    it('keeps the quotes an alias has, and escapes the new alias for them', () => {
+        expect(service.updateAlias('---\naliases:\n  - "Old"\n---\n', 'Old', 'Say "hi"')).toBe('---\naliases:\n  - "Say \\"hi\\""\n---\n');
+        expect(service.updateAlias("---\naliases: ['Old', B]\n---\n", 'Old', "It's")).toBe("---\naliases: ['It''s', B]\n---\n");
+        expect(service.parseAliases("---\naliases: ['It''s', \"a, b\", C] # three\n---\n")).toEqual(["It's", 'a, b', 'C']);
+    });
+});
+
+describe('FrontMatterService: merging lists that are not indented', () => {
+    const service = new FrontMatterService();
+
+    it('keeps the items of a source list written without indentation', () => {
+        const merged = service.mergeDocuments('---\ntitle: Target\n---\nTarget body', '---\ntags:\n- one\n- two\nstatus: open\n---\nSource body');
+        expect(merged).toBe('---\ntitle: Target\ntags:\n- one\n- two\nstatus: open\n---\n\nTarget body\n\nSource body');
+    });
+
+    it('merges aliases written without indentation, on either side', () => {
+        const merged = service.mergeDocuments('---\naliases:\n- One\ntitle: Target\n---\nA', '---\nAliases:\n- Two\n- "Quoted"\n---\nB');
+        expect(service.parseAliases(merged)).toEqual(['One', 'Two', 'Quoted']);
+        expect(merged).toContain('title: Target');
+    });
+
+    it('keeps a body that holds an indented "---" under a list', () => {
+        const merged = service.mergeDocuments('---\ntitle: Target\n---\n- item\n\n  ---\n\n  more', 'Source body');
+        expect(merged).toBe('---\ntitle: Target\n---\n\n- item\n\n  ---\n\n  more\n\nSource body');
+    });
+});
