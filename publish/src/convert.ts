@@ -9,6 +9,9 @@ import { mathPlugin } from './MathPlugin.js';
 import { fillTemplate } from './fillTemplate.js';
 import { liftPostHeading } from './postHeading.js';
 import { imageSizePlugin } from './ImageSizePlugin.js';
+import { escapeHtml } from './html.js';
+import { addHeadingIds, generateToc } from './toc.js';
+import { extractExcerpt } from './excerpt.js';
 
 interface PublishConfig {
     inputDir?: string;
@@ -242,33 +245,6 @@ function scanMarkdownFiles(dir: string, excludeDirs: string[] = []): ScannedFile
 
 function stripBrackets(text: string): string {
     return text.replace(/\[\[|\]\]/g, '');
-}
-
-/**
- * Extract a plain-text excerpt from markdown content (front matter already stripped).
- * Strips headings, images, links (keeps text), code fences, HTML tags, and leading bullets.
- * Returns the first `maxLength` characters followed by "…" if truncated.
- */
-function extractExcerpt(markdown: string, maxLength = 200): string {
-    const text = markdown
-        .replace(/^#+\s+.*/gm, '')            // remove headings
-        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')  // remove images
-        .replace(/\[[^\]]*\]\([^)]*\)/g, (m) => m.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')) // links → text
-        .replace(/```[\s\S]*?```/g, '')        // remove fenced code
-        .replace(/`[^`]+`/g, '')               // remove inline code
-        .replace(/<[^>]+>/g, '')               // remove HTML tags
-        .replace(/^\s*[-*]\s+/gm, '')          // remove list markers
-        .replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1') // wikilinks → text
-        .replace(/[*_~]+/g, '')                // remove emphasis markers
-        .replace(/\n{2,}/g, ' ')               // collapse blank lines to space
-        .replace(/\n/g, ' ')                   // remaining newlines to space
-        .trim();
-    if (!text) return '';
-    if (text.length <= maxLength) return text;
-    // Truncate at last word boundary before maxLength
-    const truncated = text.substring(0, maxLength);
-    const lastSpace = truncated.lastIndexOf(' ');
-    return (lastSpace > maxLength * 0.5 ? truncated.substring(0, lastSpace) : truncated) + '…';
 }
 
 /** Render a page name as wikilink-aware HTML. Names containing [[ ]] are
@@ -535,14 +511,6 @@ function getBuiltInLayout(name: string): string {
     }
 }
 
-function escapeHtml(text: string): string {
-    return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
-
 interface AssetRef {
     /** Original src attribute value from HTML */
     originalRef: string;
@@ -628,50 +596,6 @@ function copyAssets(assetRefs: AssetRef[], outputDir: string): { copied: number;
     }
 
     return { copied, warnings };
-}
-
-/** Generate a table of contents from headings in HTML. */
-function generateToc(html: string): string {
-    const headingRegex = /<h([2-4])[^>]*id="([^"]*)"[^>]*>(.*?)<\/h[2-4]>/gi;
-    const items: { level: number; id: string; text: string }[] = [];
-    let match: RegExpExecArray | null;
-    while ((match = headingRegex.exec(html)) !== null) {
-        items.push({ level: parseInt(match[1]), id: match[2], text: match[3].replace(/<[^>]+>/g, '') });
-    }
-
-    if (items.length === 0) return '';
-
-    const lines = ['    <nav class="toc">', '      <details open>', '        <summary>Contents</summary>', '        <ul>'];
-    for (const item of items) {
-        const indent = '          '.repeat(item.level - 1);
-        lines.push(`${indent}<li><a href="#${item.id}">${escapeHtml(item.text)}</a></li>`);
-    }
-    lines.push('        </ul>', '      </details>', '    </nav>');
-    return lines.join('\n');
-}
-
-/** Auto-add heading IDs for TOC linking. */
-function addHeadingIds(md: Markdown): void {
-    const originalHeadingOpen = md.renderer.rules.heading_open;
-    md.renderer.rules.heading_open = function (tokens, idx, options, env, self) {
-        const token = tokens[idx];
-        // Get the text content from the next inline token
-        const inlineToken = tokens[idx + 1];
-        if (inlineToken && inlineToken.children) {
-            const text = inlineToken.children
-                .filter(t => t.type === 'text' || t.type === 'code_inline')
-                .map(t => t.content)
-                .join('');
-            const id = text.toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-            if (id) {
-                token.attrSet('id', id);
-            }
-        }
-        if (originalHeadingOpen) {
-            return originalHeadingOpen(tokens, idx, options, env, self);
-        }
-        return self.renderToken(tokens, idx, options);
-    };
 }
 
 /** Read the width of an image from its file header (PNG, JPEG, GIF, WebP, BMP). */

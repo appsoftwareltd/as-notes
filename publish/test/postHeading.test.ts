@@ -36,3 +36,53 @@ describe('liftPostHeading', () => {
         );
     });
 });
+
+describe('liftPostHeading: comments and classes', () => {
+    it('lifts a heading that follows a comment, and keeps the comment', () => {
+        expect(liftPostHeading('<!-- note -->\n<h1 id="t">T</h1>\n<p>Text</p>', 'T')).toEqual({
+            heading: '<h1 id="t" class="post-title">T</h1>',
+            body: '<!-- note -->\n<p>Text</p>',
+        });
+        expect(liftPostHeading('\n<!-- a --> <!-- b -->\n\n<h1>T</h1><p>Text</p>', 'T').body).toBe('<!-- a --> <!-- b -->\n\n<p>Text</p>');
+    });
+
+    it('adds its class to the class a heading has', () => {
+        expect(liftPostHeading('<h1 class="x" id="a">T</h1>', 'T').heading).toBe('<h1 class="x post-title" id="a">T</h1>');
+        expect(liftPostHeading("<h1 id=a class='x y'>T</h1>", 'T').heading).toBe('<h1 id=a class="x y post-title">T</h1>');
+        expect(liftPostHeading('<h1 class=x>T</h1>', 'T').heading).toBe('<h1 class="x post-title">T</h1>');
+        expect(liftPostHeading('<h1 class>T</h1>', 'T').heading).toBe('<h1 class="post-title">T</h1>');
+        // An attribute whose value mentions a class is not one
+        expect(liftPostHeading('<h1 title="a class=b">T</h1>', 'T').heading).toBe('<h1 title="a class=b" class="post-title">T</h1>');
+    });
+
+    it('leaves a comment that never closes, and what follows it, in the body', () => {
+        const body = '<!-- open\n<h1>T</h1>';
+        expect(liftPostHeading(body, 'Title')).toEqual({ heading: '<h1 class="post-title">Title</h1>', body });
+    });
+
+    it('gives one heading with one class attribute, whatever comes before it', () => {
+        const lead = fc.array(fc.constantFrom(' ', '\n', '<!-- note -->', '<!---->', '<!-- <h1>not this</h1> -->', '\t'), { maxLength: 6 }).map((parts) => parts.join(''));
+        const attributes = fc
+            .tuple(fc.constantFrom('', ' id="a"'), fc.constantFrom('', ' class="x"', " class='y z'", ' class=x', ' class'), fc.constantFrom('', ' data-k="v"', ' title="a class=b"'))
+            .chain((parts) => fc.shuffledSubarray(parts, { minLength: parts.length }))
+            .map((parts) => parts.join(''));
+        const rest = fc.constantFrom('', '<p>Text</p>', '\n<h2 id="s">S</h2>\n<p>Text</p>');
+        fc.assert(
+            fc.property(lead, attributes, rest, fc.boolean(), (before, attrs, after, hasHeading) => {
+                const input = before + (hasHeading ? `<h1${attrs}>Own</h1>\n` : '') + after;
+                const { heading, body } = liftPostHeading(input, 'Title');
+                expect(heading.match(/^<h1(\s[^>]*)?>(Own|Title)<\/h1>$/)).not.toBeNull();
+                expect(heading.includes('>Own<')).toBe(hasHeading);
+                // One class attribute, which holds post-title
+                const classes = heading.replace(/title="[^"]*"/, '').match(/\sclass[\s=>]/g) ?? [];
+                expect(classes).toHaveLength(1);
+                expect(heading).toMatch(/\sclass="([^"]* )?post-title"/);
+                // No level-1 heading is left in the body outside a comment, and the comments are all there
+                expect(body.replace(/<!--[\s\S]*?-->/g, '')).not.toContain('<h1');
+                expect(body.match(/<!--[\s\S]*?-->/g) ?? []).toEqual(input.match(/<!--[\s\S]*?-->/g) ?? []);
+                expect(body.endsWith(after)).toBe(true);
+            }),
+            { seed, numRuns },
+        );
+    });
+});
