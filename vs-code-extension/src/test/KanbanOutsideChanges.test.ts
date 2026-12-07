@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', async () => (await import('./KanbanFakeDisk.js')).vscodeFake);
 
 import { disk, KANBAN } from './KanbanFakeDisk.js';
+import { KanbanBoardConfigStore } from '../KanbanBoardConfigStore.js';
 import { KanbanStore } from '../KanbanStore.js';
 import type { Card } from '../KanbanTypes.js';
 
@@ -114,6 +115,38 @@ describe('a card file changed outside the board', () => {
         disk.put(file('todo'), KanbanStore.serialise(card({ title: 'Order bulbs' })));
         await store.reload();
         expect(store.get('card_a')!.title).toBe('Order bulbs');
+    });
+});
+
+describe('a card write asked for while its board is renamed or deleted', () => {
+    it('lands in the renamed folder, and does not make the old one again', async () => {
+        const store = await boardWith(KanbanStore.serialise(card(), 'Body text.\n'));
+        const boards = new KanbanBoardConfigStore(KANBAN as never);
+        const renaming = boards.renameBoard('board', 'Garden Board');
+        // Asked for before the folder is renamed, written after
+        const held = store.get('card_a')!;
+        held.priority = 'p1';
+        await Promise.all([renaming, store.save(held)]);
+
+        expect(cardFiles()).toEqual(['kanban/garden-board/todo/card_a.md']);
+        expect(disk.files.get('kanban/garden-board/todo/card_a.md')).toContain('Body text.');
+        expect(KanbanStore.deserialise(disk.files.get('kanban/garden-board/todo/card_a.md')!)!.priority).toBe('p1');
+        expect(disk.dirs.has('kanban/board')).toBe(false);
+        expect(store.currentBoard).toBe('garden-board');
+    });
+
+    it('is not made for a board that was deleted', async () => {
+        const store = await boardWith(KanbanStore.serialise(card()));
+        const boards = new KanbanBoardConfigStore(KANBAN as never);
+        const deleting = boards.deleteBoard('board');
+        const held = store.get('card_a')!;
+        held.priority = 'p1';
+        await Promise.all([deleting, store.save(held)]);
+
+        expect(cardFiles()).toEqual([]);
+        expect(disk.dirs.has('kanban/board')).toBe(false);
+        expect(store.currentBoard).toBe('');
+        expect(store.getAll()).toEqual([]);
     });
 });
 
