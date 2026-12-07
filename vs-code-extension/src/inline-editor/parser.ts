@@ -22,6 +22,7 @@ import { formatLogError, getActiveLogger } from '../LogService.js';
 import { scanMathRegions } from "./math/math-scanner";
 import { parseImageSizeHint, analyzeStandaloneImage } from "./image-utils";
 import { config } from "./config";
+import { RangeIndex } from "./range-index";
 
 /**
  * Represents a decoration range in the markdown document.
@@ -205,6 +206,8 @@ type VisitFunction = (
 export class MarkdownParser {
   private processor: UnifiedProcessor;
   private visit: VisitFunction;
+  /** The frontmatter decorations of the text being parsed (none, or the block at its start). */
+  private frontmatterRanges: DecorationRange[] = [];
 
   constructor() {
     const { unified, remarkParse, remarkGfm, visit } = getRemarkProcessorSync();
@@ -266,6 +269,9 @@ export class MarkdownParser {
 
     // Process frontmatter before remark parsing to avoid conflicts with thematic break detection
     this.processFrontmatter(normalizedText, decorations, scopes);
+    // The frontmatter decorations are the only ones so far. Kept apart so that a thematic
+    // break asks these few, not every decoration of the document.
+    this.frontmatterRanges = decorations.filter((d) => d.type === "frontmatter");
 
     try {
       // Parse markdown into AST
@@ -594,12 +600,9 @@ export class MarkdownParser {
     decorations: DecorationRange[],
     scopes: ScopeRange[],
   ): void {
-    const codeRanges = this.getCodeBlockRanges(scopes);
-    const inCode = (start: number, end: number) =>
-      codeRanges.some((r) => start < r.end && end > r.start);
+    const codeRanges = new RangeIndex(this.getCodeBlockRanges(scopes));
+    const inCode = (start: number, end: number) => codeRanges.overlaps(start, end);
     const occupiedIssueRanges: Array<{ start: number; end: number }> = [];
-    const overlapsIssueRange = (start: number, end: number) =>
-      occupiedIssueRanges.some((r) => start < r.end && end > r.start);
 
     // Match @user/repo#456 first (repo-scoped issue), then @org/team, then @username, then #123
     const repoScopedRefRe =
@@ -657,7 +660,9 @@ export class MarkdownParser {
       this.addScope(scopes, start, end, "mention");
     }
 
-    // #123 (digits only)
+    // #123 (digits only). The repo-scoped references were all found above.
+    const repoScopedRefs = new RangeIndex(occupiedIssueRanges);
+    const overlapsIssueRange = (start: number, end: number) => repoScopedRefs.overlaps(start, end);
     const issueRe = /#(\d+)/g;
     while ((m = issueRe.exec(text)) !== null) {
       const start = m.index;
@@ -751,12 +756,8 @@ export class MarkdownParser {
       return;
     }
 
-    // Sort ranges by start position for efficient lookup
-    codeBlockRanges.sort((a, b) => a.start - b.start);
-
-    // Find min/max bounds for early exit optimization
-    const minCodeBlockStart = codeBlockRanges[0].start;
-    const maxCodeBlockEnd = Math.max(...codeBlockRanges.map((r) => r.end));
+    // Look a decoration's code block up, not every block for every decoration.
+    const codeBlocks = new RangeIndex(codeBlockRanges);
 
     // Decorations that are always allowed inside code blocks
     const alwaysAllowed = new Set<DecorationType>([
@@ -766,42 +767,19 @@ export class MarkdownParser {
       "transparent",
     ]);
 
-    // Remove all other decorations that fall within code blocks
-    for (let i = decorations.length - 1; i >= 0; i--) {
-      const decoration = decorations[i];
-
+    // Whether a decoration stays: all those outside code, and inside it only what code shows.
+    const keeps = (decoration: DecorationRange): boolean => {
       // Always allowed decorations - fast path
       if (alwaysAllowed.has(decoration.type)) {
-        continue;
+        return true;
       }
 
-      // Early exit: decoration is before first code block or after last code block
-      if (
-        decoration.endPos <= minCodeBlockStart ||
-        decoration.startPos >= maxCodeBlockEnd
-      ) {
-        continue;
-      }
-
-      // Find matching code block range (ranges are sorted, so we can stop early)
-      let matchingRange: (typeof codeBlockRanges)[0] | undefined;
-      for (const range of codeBlockRanges) {
-        // Early exit if we've passed all possible matches
-        if (decoration.startPos < range.start) {
-          break;
-        }
-        // Check if decoration is inside this range
-        if (
-          decoration.startPos >= range.start &&
-          decoration.endPos <= range.end
-        ) {
-          matchingRange = range;
-          break;
-        }
-      }
-
+      const matchingRange = codeBlocks.firstContaining(
+        decoration.startPos,
+        decoration.endPos,
+      );
       if (!matchingRange) {
-        continue; // Not in a code block
+        return true; // Not in a code block
       }
 
       // Special handling for hide decorations: only keep fence structure
@@ -816,24 +794,24 @@ export class MarkdownParser {
           decoration.startPos >= matchingRange.start &&
           decoration.endPos <= matchingRange.openingLineEnd;
 
-        // Keep hide decorations that are clearly fence structure
-        if (isOpeningFence || isClosingFence || isOnOpeningLine) {
-          continue;
-        }
-        // Remove all other hide decorations inside fenced code blocks
-        decorations.splice(i, 1);
-        continue;
+        // Keep hide decorations that are clearly fence structure, and remove all other
+        // hide decorations inside fenced code blocks
+        return isOpeningFence || isClosingFence || isOnOpeningLine;
       }
 
-      // For inline code blocks, remove all hide decorations (they use transparent, not hide)
-      if (decoration.type === "hide" && !matchingRange.isFenced) {
-        decorations.splice(i, 1);
-        continue;
-      }
+      // For inline code blocks, remove all hide decorations (they use transparent, not hide),
+      // and remove all other decorations inside code blocks
+      return false;
+    };
 
-      // Remove all other decorations inside code blocks
-      decorations.splice(i, 1);
+    // Keep in place, in one pass: removing them one at a time moves the rest each time.
+    let kept = 0;
+    for (let i = 0; i < decorations.length; i++) {
+      if (keeps(decorations[i])) {
+        decorations[kept++] = decorations[i];
+      }
     }
+    decorations.length = kept;
   }
 
   /**
@@ -1227,32 +1205,10 @@ export class MarkdownParser {
       }
     }
 
-    if (closingFence === -1) {
-      // Fallback: search forward from codeEnd
-      for (
-        let pos = codeEnd;
-        pos < Math.min(codeEnd + 20, text.length);
-        pos++
-      ) {
-        if (text[pos] === fenceChar) {
-          let count = 1;
-          let checkPos = pos + 1;
-          while (
-            checkPos < text.length &&
-            text[checkPos] === fenceChar &&
-            count < 20
-          ) {
-            count++;
-            checkPos++;
-          }
-          if (count >= fenceLength) {
-            closingFence = pos;
-            break;
-          }
-        }
-      }
-    }
-
+    // A fence with no closing fence inside the node is not closed: remark ends such a block
+    // where its container ends (a fence opened on a bullet line, with the lines after it not
+    // indented) or at the end of the document. A fence found after the node belongs to
+    // another block, and decorating up to it would hide the text in between.
     if (closingFence === -1 || closingFence <= fenceStart) return;
 
     // Find the end of the opening fence line (including language identifier and newline)
@@ -2131,8 +2087,8 @@ export class MarkdownParser {
 
     // Skip if this thematic break is within a frontmatter block
     // Frontmatter delimiters should not be processed as horizontal rules
-    const isInFrontmatter = decorations.some(
-      (d) => d.type === "frontmatter" && d.startPos <= start && d.endPos >= end,
+    const isInFrontmatter = this.frontmatterRanges.some(
+      (d) => d.startPos <= start && d.endPos >= end,
     );
 
     if (isInFrontmatter) {
@@ -2249,12 +2205,16 @@ export class MarkdownParser {
     // Find ![] patterns that weren't handled by processImage
     const regex = /!\[\]/g;
     let match;
+    // What the decorations cover, built at the first match. The decorations added below
+    // cover only the match they are for, so the index stays right for the matches after it.
+    let covered: RangeIndex<{ start: number; end: number }> | undefined;
     while ((match = regex.exec(text)) !== null) {
       const pos = match.index;
       // Check if this position is already covered by a decoration
-      const isCovered = decorations.some(
-        (d) => d.startPos <= pos && d.endPos > pos,
+      covered ??= new RangeIndex(
+        decorations.map((d) => ({ start: d.startPos, end: d.endPos })),
       );
+      const isCovered = covered.covers(pos);
       if (!isCovered) {
         // Add hide decorations for ![
         decorations.push({

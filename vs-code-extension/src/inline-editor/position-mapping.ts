@@ -7,13 +7,52 @@
  */
 
 /**
+ * Where the CRLF line endings of a text are, in positions of its normalized (LF only) form:
+ * `crlfs[k]` is the normalized position of the line ending that is the k-th CRLF.
+ */
+interface CrlfTable {
+  text: string;
+  crlfs: number[];
+  /** Length of the normalized text. */
+  normalizedLength: number;
+}
+
+/**
+ * The table of the text mapped last. The decorator maps every decoration and scope of a
+ * document against the same text on each move of the cursor: with the table built once, each
+ * position is a binary search, where a walk from the start of the text for each one made a
+ * large CRLF note take seconds.
+ */
+let lastTable: CrlfTable | undefined;
+
+function crlfTableOf(text: string): CrlfTable {
+  if (lastTable !== undefined && lastTable.text === text) {
+    // Keep the string that was asked with: two strings with the same characters are compared
+    // character by character, the same string is not.
+    lastTable.text = text;
+    return lastTable;
+  }
+  const crlfs: number[] = [];
+  for (let at = text.indexOf('\r\n'); at !== -1; at = text.indexOf('\r\n', at + 2)) {
+    // Each CRLF before this one made the normalized text one character shorter.
+    crlfs.push(at - crlfs.length);
+  }
+  lastTable = { text, crlfs, normalizedLength: text.length - crlfs.length };
+  return lastTable;
+}
+
+/**
  * Maps a position from normalized text (LF only) to original document text.
  * This accounts for CRLF -> LF normalization done by the parser.
- * 
+ *
+ * A position on a line ending maps to its `\r`, so that an exclusive end there leaves the
+ * `\r` out and `[start, end)` holds the same text in both forms. A position past the end of
+ * the normalized text maps to the end of the original.
+ *
  * @param normalizedPos - Position in normalized text
  * @param originalText - Original document text (may contain CRLF)
  * @returns Position in original document text
- * 
+ *
  * @example
  * ```typescript
  * const normalized = 'Line 1\nLine 2';  // LF only
@@ -26,45 +65,28 @@ export function mapNormalizedToOriginal(normalizedPos: number, originalText?: st
     return normalizedPos;
   }
 
+  const { crlfs, normalizedLength } = crlfTableOf(originalText);
+
   // If no CRLF, positions match exactly
-  if (!originalText.includes('\r\n')) {
+  if (crlfs.length === 0) {
     return normalizedPos;
   }
-
-  // Build a direct character-by-character mapping
-  // Walk through original text character by character, tracking normalized index
-  // When normalized index reaches target, return the corresponding original position
-  // 
-  // Key insight: For exclusive end positions, when normalized position points to '\n',
-  // we want to map to the '\r' position (not '\n') so that the content range excludes '\r'
-  // This ensures [start:end) in normalized maps to [start:end) in original with same content
-  let normalizedIndex = 0;
-
-  for (let i = 0; i < originalText.length; i++) {
-    // Check for CRLF first
-    if (originalText[i] === '\r' && i + 1 < originalText.length && originalText[i + 1] === '\n') {
-      // CRLF: '\r' is skipped in normalized, '\n' maps to normalized position
-      // If target is at the normalized '\n' position, return '\r' position (i)
-      // This ensures exclusive end positions work correctly
-      if (normalizedIndex === normalizedPos) {
-        // Target points to '\n' in normalized, map to '\r' in original
-        return i;
-      }
-      // Advance normalized index by 1 (for the single '\n' in normalized)
-      normalizedIndex++;
-      i++; // Skip the '\n' in original
-      // Continue to next iteration - don't check here, let the loop handle it
-    } else {
-      // Regular character: check if this is our target before incrementing
-      if (normalizedIndex === normalizedPos) {
-        return i;
-      }
-      normalizedIndex++;
-    }
+  if (normalizedPos >= normalizedLength) {
+    return originalText.length;
   }
 
-  // If we didn't find it (shouldn't happen), return the last position
-  return originalText.length;
+  // The original is one character further on for each CRLF before the position.
+  let low = 0;
+  let high = crlfs.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (crlfs[middle] < normalizedPos) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return normalizedPos + low;
 }
 
 /**
