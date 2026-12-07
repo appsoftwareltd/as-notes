@@ -4,6 +4,28 @@ export type LinkTarget =
   | { kind: "command"; command: string; args: unknown[] }
   | { kind: "uri"; uri: vscode.Uri };
 
+/**
+ * A link to a file, as markdown writes it, in its parts: the path with its percent-escapes
+ * read (`Garden%20plan.md` is the file `Garden plan.md`), and what follows a `#`, if anything.
+ * An escape that cannot be read is left as it is.
+ */
+function splitFileLink(link: string): { path: string; fragment: string } {
+  const hash = link.indexOf("#");
+  const rawPath = hash === -1 ? link : link.slice(0, hash);
+  const rawFragment = hash === -1 ? "" : link.slice(hash + 1);
+  const decode = (text: string): string => {
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return text;
+    }
+  };
+  return { path: decode(rawPath), fragment: decode(rawFragment) };
+}
+
+/** A fragment VS Code reads as a place in the file: `L10`, `L10,5`, `10`. */
+const LINE_FRAGMENT = /^L?\d+(,\d+)?(-L?\d+(,\d+)?)?$/;
+
 export function resolveImageTarget(
   url: string,
   documentUri: vscode.Uri,
@@ -11,10 +33,6 @@ export function resolveImageTarget(
   const trimmed = url.trim();
   if (!trimmed) {
     return;
-  }
-
-  if (trimmed.startsWith("/")) {
-    return vscode.Uri.file(trimmed);
   }
 
   if (
@@ -30,7 +48,16 @@ export function resolveImageTarget(
     }
   }
 
-  return vscode.Uri.joinPath(documentUri, "..", trimmed);
+  // A file: the path is what is before a `#`, with its escapes read.
+  const { path } = splitFileLink(trimmed);
+  if (!path) {
+    return;
+  }
+  if (path.startsWith("/")) {
+    return vscode.Uri.file(path);
+  }
+
+  return vscode.Uri.joinPath(documentUri, "..", path);
 }
 
 export function resolveLinkTarget(
@@ -67,11 +94,26 @@ export function resolveLinkTarget(
     }
   }
 
-  if (trimmed.startsWith("/")) {
-    return { kind: "uri", uri: vscode.Uri.file(trimmed) };
-  }
+  // A file: `Garden%20plan.md` is the file `Garden plan.md`, and `Plan.md#soil` is the file
+  // `Plan.md` at its heading "soil", not a file named `Plan.md#soil`.
+  const { path, fragment } = splitFileLink(trimmed);
+  const file = path.startsWith("/")
+    ? vscode.Uri.file(path)
+    : vscode.Uri.joinPath(documentUri, "..", path);
 
-  return { kind: "uri", uri: vscode.Uri.joinPath(documentUri, "..", trimmed) };
+  if (!fragment) {
+    return { kind: "uri", uri: file };
+  }
+  if (LINE_FRAGMENT.test(fragment)) {
+    // VS Code opens the file at that line.
+    return { kind: "uri", uri: file.with({ fragment }) };
+  }
+  // A heading of the other file: the same command that goes to a heading of this one.
+  return {
+    kind: "command",
+    command: "as-notes.navigateToAnchor",
+    args: [fragment, file.toString()],
+  };
 }
 
 export function toCommandUri(command: string, args: unknown[]): vscode.Uri {
