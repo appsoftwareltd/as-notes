@@ -76,3 +76,5 @@ The random nonce means that encrypting the same content twice produces different
 ## Git Pre-Commit Hook
 
 AS Notes installs a Git pre-commit hook in your workspace that checks for any `.enc.md` files that are still in plaintext and blocks the commit with a warning. This helps prevent accidentally committing unencrypted sensitive notes.
+
+The hook reads what is staged, not the file on disk: if you staged a note and encrypted it afterwards, stage it again before you commit. It checks `.enc.md` in any letter case, renamed files, and linked worktrees. It is not run when the repository sets `core.hooksPath` to a hooks folder of its own.

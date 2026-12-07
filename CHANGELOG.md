@@ -20,6 +20,40 @@ All notable changes to AS Notes will be documented here.
 - Publishing: Text such as `$&` or `{{toc}}` in a page is published as written, and a blog post shows its title once.
 - Security: Mermaid, KaTeX and the XML library of the password safe are updated.
 - Publishing: Pages whose names differ only in characters dropped from the URL are published to files of their own, and names with no letters a to z or digits get a file name.
+- Fix: Following a wikilink to a note the index does not hold, such as an encrypted note or one just pulled from Git, opens it. It was replaced by an empty file.
+- Fix: Renaming a page no longer damages lines that hold several links or a link inside a link. Links written in another letter case are renamed too, and each file keeps its line endings.
+- Fix: Merging two pages saves the merged page and moves the old file to the trash. If a step fails the old file is kept and a message says which step.
+- Fix: A kanban card or `board.yaml` edited outside the board is kept when the board next writes it. A `board.yaml` that cannot be read shows a message and is never replaced by the defaults.
+- Fix: A card save, lane rename or attachment action that fails shows a message, and the board shows what is on disk. Removing a lane removes its empty folder.
+- Fix: The card dialog keeps the caret, focus and open lists while the board updates, saves only the fields you changed, and Escape asks before dropping edits. Dropping a card where it already is no longer moves it.
+- Security: An attachment name in a card file can no longer make Remove or Open reach a file outside the card's attachments.
+- Fix: Saving the password safe after another program changed the file asks what to do: overwrite, save yours as a copy, or cancel. The safe is written to a temporary file first, so a save that is cut short leaves the old safe.
+- Fix: An entry moved or deleted in the safe's tree stays moved or deleted when its open editor is saved. Deleting an entry closes its editor.
+- Security: The authenticator key of a safe entry is hidden until Show is pressed. A copied password is cleared from the clipboard when the safe locks and when the window closes.
+- Security: The pre-commit guard for encrypted notes checks what is staged, not the file on disk. It also covers `.ENC.md`, renamed files and linked worktrees.
+- Fix: An encrypted note saved with a byte order mark can be decrypted. "Note encrypted" is said only when it was.
+- Security: Publish from VS Code starts the converter without a shell, so a folder or config name cannot add a command. Folders named like `R&D` or `Notes(2026)` work, configs for folders like `v1.2` are found again, and an existing config is replaced only after a question.
+- Fix: Setting a priority, waiting mark or date changes only the task's own tags, not text such as `#P1234` or a link ending in `#P2`.
+- Fix: Clicking `[x]` in ordinary text, code or a link no longer changes it. Only a task's checkbox toggles, and only while the inline editor is on.
+- Fix: Large notes with Windows line endings no longer lag when the cursor moves. Text after an unclosed code fence on a bullet line is no longer hidden.
+- Fix: Relative links such as `Garden%20plan.md` and `Plan.md#soil` open the right file.
+- Fix: An alias with `:` or `?` in it resolves. `[[my page]]` is no longer offered as a page to create beside `My Page.md`. The hover shows backlink counts.
+- Fix: Pasting copied bullets into the outliner keeps their nesting and checkboxes, and replaces the selection.
+- Fix: Links typed with a pause inside them appear in backlinks, tasks and autocomplete once the cursor leaves.
+- Fix: A revoked licence stays revoked after a restart.
+- Fix: The sidebar is not switched when a workspace opens. The Mermaid view opens at the first diagram.
+- Security: The Mermaid view has a Content-Security-Policy.
+- Fix: Front matter must close with `---` at the start of a line and read as YAML, so a note that opens with a rule, a paragraph and a second rule keeps its paragraph. Aliases written by a rename are quoted when needed, unindented lists are read, and a merge keeps their items.
+- Publishing: A wikilink inside square brackets, or in image or link text, no longer stops the publish.
+- Publishing: `public` and `draft` are read in every YAML spelling (`"false"`, `no`, `off`, with a comment after). The publish stops, naming the page and line, when either cannot be read. It no longer falls back to the default.
+- Publishing: Same-named files in different folders are each published or hidden by their own front matter. A private page could be published when a public page had its name.
+- Publishing: The output folder is refused if it is the input folder, holds it, or is a folder inside it that holds other files. The site is written only after the whole run has succeeded, so a failed run leaves the previous site.
+- Publishing: Unknown options, unknown config keys and wrong-typed config values stop the run. New `--site-title` and `--help`. `staticDir: ""` and front matter `retina: false` now work.
+- Publishing: Task text is escaped. `\$` is a dollar sign and LaTeX keeps `\{`, `\%`, `*` and `_`.
+- Publishing: Static pages in subfolders have working links, styles and images, and `static/index.md` is the home page. A static page with `public: false` or `draft: true`, and `.enc.md` files in the static directory, are not published.
+- Publishing: `[[index]]` leads to the generated home page, `Index.md` behaves as `index.md`, and `[[C#]]` no longer links to `C.md`.
+- Publishing: Heading ids are unique and kept for headings without Latin letters. The ids of repeated headings and of headings with accented letters change (`#caf` becomes `#café`), so links to those anchors from other sites need updating.
+- Publishing: Image names with `&`, `#`, `%`, spaces or quotes work, and the front matter `image:` is copied. A note named `Nav.md` in a subfolder and `.MD` files are published. Folders whose names start with a dot are not read.
 
 ## [2.6.1] - 2026-07-10
 

@@ -108,9 +108,9 @@ If you rename a wikilink to match a page that already exists, AS Notes offers to
 - **Target page content is preserved** -- the source body is appended below the target body, separated by a blank line
 - **Front matter is merged** with target priority -- the target's values win for any shared properties (e.g. `title`, `description`), while properties that only exist in the source are added
 - **Aliases are merged and deduplicated** -- both pages' alias lists are combined, with duplicates removed
-- The source file is **deleted** after the merge
+- The merged target is **saved**, and only then is the source file moved to the **trash**. If the merge cannot be applied, saved or the file moved, the source is kept and a message says which step failed
 
-Declining a merge is a full no-op -- no files change, no index updates, no other links are touched.
+Declining a merge changes no file and touches no other link. The page you were editing is indexed as it stands.
 
 ### Explorer Sidebar Rename
 

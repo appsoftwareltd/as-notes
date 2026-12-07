@@ -524,6 +524,7 @@ Publish multiple sites from one workspace by creating separate config files. The
 | Notes root | `asnotes-publish.json` |
 | `./docs` | `asnotes-publish.docs.json` |
 | `./blog` | `asnotes-publish.blog.json` |
+| `./guides/blog` (a second folder named `blog`) | `asnotes-publish.guides-blog.json` |
 
 Build each separately:
 
