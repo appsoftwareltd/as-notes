@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { FrontMatterService } from 'as-notes-common';
 import { TEMPLATE_SETS, type TemplateSet } from './templates';
+import { formatLogError, getActiveLogger } from './LogService.js';
 
 const frontMatterService = new FrontMatterService();
 
@@ -184,44 +185,113 @@ function writePublishConfig(notesRoot: string, config: PublishConfig, configFile
 }
 
 /**
+ * Whether a file name is a publish config: `asnotes-publish.json`, or
+ * `asnotes-publish.<anything>.json` for an input folder, whose name may itself hold dots
+ * (`asnotes-publish.v1.2.json`).
+ */
+export function isPublishConfigFilename(filename: string): boolean {
+    return /^asnotes-publish(\..+)?\.json$/i.test(filename);
+}
+
+/** The config in a file, or undefined when the file is missing or is not a JSON object. */
+function readConfigFile(notesRoot: string, filename: string): PublishConfig | undefined {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(notesRoot, filename), 'utf-8'));
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+            return parsed as PublishConfig;
+        }
+    } catch {
+        // Missing or not JSON: there is no config to give.
+    }
+    return undefined;
+}
+
+/**
  * Discover all publish config files in the notes root.
  * Returns an array of { filename, config } sorted by filename.
  */
 function discoverConfigFiles(notesRoot: string): { filename: string; config: PublishConfig }[] {
     const results: { filename: string; config: PublishConfig }[] = [];
+    let files: string[];
     try {
-        const files = fs.readdirSync(notesRoot);
-        for (const file of files) {
-            if (/^asnotes-publish(\.[^.]+)?\.json$/i.test(file)) {
-                try {
-                    const raw = fs.readFileSync(path.join(notesRoot, file), 'utf-8');
-                    const parsed = JSON.parse(raw);
-                    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-                        results.push({ filename: file, config: parsed as PublishConfig });
-                    }
-                } catch {
-                    // Skip corrupt configs
-                }
-            }
-        }
+        files = fs.readdirSync(notesRoot);
     } catch {
         // Directory not readable
+        return results;
+    }
+    for (const file of files) {
+        if (!isPublishConfigFilename(file)) { continue; }
+        const config = readConfigFile(notesRoot, file);
+        // A file that does not hold a config is left out here, and never written over
+        // without asking (see `saveNewConfig`).
+        if (config) { results.push({ filename: file, config }); }
     }
     return results.sort((a, b) => a.filename.localeCompare(b.filename));
 }
 
+function resolveInputDir(notesRoot: string, inputDir: string): string {
+    if (!inputDir) { return path.resolve(notesRoot); }
+    return path.isAbsolute(inputDir) ? path.resolve(inputDir) : path.resolve(notesRoot, inputDir);
+}
+
 /**
- * Derive the config filename from the input directory.
+ * The config file name for an input directory.
  * Notes root -> asnotes-publish.json
  * Subdirectory -> asnotes-publish.<dirname>.json
+ *
+ * Each input folder has a file of its own. When the name is taken by the config of another
+ * folder of the same name (`docs/guide` and `blog/guide`), or by a file that is not a config,
+ * the folder's path from the notes root is used (`asnotes-publish.blog-guide.json`), then
+ * that with a number. A folder that already has a config gets that file's name back.
  */
-function configFilenameForInputDir(notesRoot: string, inputDir: string): string {
-    if (!inputDir) return CONFIG_FILENAME;
-    const resolved = path.isAbsolute(inputDir) ? inputDir : path.resolve(notesRoot, inputDir);
+export function configFilenameForInputDir(notesRoot: string, inputDir: string): string {
     const resolvedRoot = path.resolve(notesRoot);
+    const resolved = resolveInputDir(notesRoot, inputDir);
     if (resolved === resolvedRoot) return CONFIG_FILENAME;
+
+    const free = (filename: string): boolean => {
+        if (!fs.existsSync(path.join(notesRoot, filename))) { return true; }
+        const config = readConfigFile(notesRoot, filename);
+        return config !== undefined && resolveInputDir(notesRoot, config.inputDir ?? '') === resolved;
+    };
+
     const dirName = path.basename(resolved);
-    return `asnotes-publish.${dirName}.json`;
+    const byName = `asnotes-publish.${dirName}.json`;
+    if (free(byName)) { return byName; }
+
+    const relative = path.relative(resolvedRoot, resolved);
+    const pathName = relative.startsWith('..') || path.isAbsolute(relative)
+        ? dirName
+        : relative.split(/[\\/]/).join('-');
+    const byPath = `asnotes-publish.${pathName}.json`;
+    if (free(byPath)) { return byPath; }
+
+    for (let n = 2; ; n++) {
+        const numbered = `asnotes-publish.${pathName}-${n}.json`;
+        if (free(numbered)) { return numbered; }
+    }
+}
+
+/**
+ * Save a config the wizard made for "Create new". A file of that name that is already there
+ * (the config of the same input folder, or for the notes root a file that could not be read)
+ * is replaced only when the person says so.
+ *
+ * @returns the file name, or undefined when the existing file was kept
+ */
+async function saveNewConfig(notesRoot: string, config: PublishConfig): Promise<string | undefined> {
+    const filename = configFilenameForInputDir(notesRoot, config.inputDir ?? '');
+    if (fs.existsSync(path.join(notesRoot, filename))) {
+        const answer = await vscode.window.showWarningMessage(
+            `A publish configuration for this input folder already exists: ${filename}. Replace it?`,
+            { modal: true },
+            'Replace',
+        );
+        if (answer !== 'Replace') { return undefined; }
+    }
+    writePublishConfig(notesRoot, config, filename);
+    vscode.window.showInformationMessage(`Publish settings saved to ${filename}`);
+    return filename;
 }
 
 /**
@@ -478,23 +548,42 @@ async function pickOutputDirectory(notesRoot: string, inputDir?: string, savedDi
 }
 
 /**
- * Run the HTML conversion CLI for a specific config file.
+ * Run the HTML conversion CLI for a specific config file, as a task in the terminal panel.
+ *
+ * The converter is started as a process (`ProcessExecution`) with its arguments in a list.
+ * No shell reads them, so a notes folder called `R&D` or `Notes(2026)` works, and a config
+ * file named to hold a command (`asnotes-publish.$(...).json` in a cloned repository) is only
+ * ever a file name.
  */
-function runConvertForConfig(notesRoot: string, configFilename: string, config: PublishConfig): void {
+async function runConvertForConfig(notesRoot: string, configFilename: string, config: PublishConfig): Promise<void> {
     const extensionPath = vscode.extensions.getExtension('appsoftwareltd.as-notes')?.extensionPath
         ?? path.dirname(path.dirname(__filename));
     const convertScript = path.join(extensionPath, 'dist', 'convert.js');
     const configPath = path.join(notesRoot, configFilename);
 
     // The CLI reads inputDir, outputDir, and all settings from the config file
-    const args: string[] = ['--config', configPath];
-
-    const terminal = vscode.window.createTerminal(`AS Notes: Publish (${configFilename})`);
-    terminal.show();
-    terminal.sendText(`node "${convertScript}" ${args.map(a => a.includes(' ') ? `"${a}"` : a).join(' ')}`);
+    const task = new vscode.Task(
+        { type: 'as-notes-publish', config: configFilename },
+        vscode.TaskScope.Workspace,
+        `Publish (${configFilename})`,
+        'AS Notes',
+        new vscode.ProcessExecution('node', [convertScript, '--config', configPath], { cwd: notesRoot }),
+    );
+    task.presentationOptions = {
+        reveal: vscode.TaskRevealKind.Always,
+        panel: vscode.TaskPanelKind.Dedicated,
+        clear: true,
+    };
 
     const outputDir = config.outputDir || 'output';
     const resolvedOutput = path.isAbsolute(outputDir) ? outputDir : path.resolve(notesRoot, outputDir);
+    try {
+        await vscode.tasks.executeTask(task);
+    } catch (err) {
+        getActiveLogger().error('publish', `could not start the converter for ${configPath}: ${formatLogError(err)}`);
+        vscode.window.showErrorMessage(`AS Notes: Publishing ${configFilename} could not be started. Check that Node.js is installed and on the PATH.`);
+        return;
+    }
     vscode.window.showInformationMessage(`Publishing to ${resolvedOutput}...`);
 }
 
@@ -514,9 +603,8 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
         // No configs - run wizard to create one
         const result = await runPublishWizard(notesRoot);
         if (!result) return;
-        const filename = configFilenameForInputDir(notesRoot, result.inputDir ?? '');
-        writePublishConfig(notesRoot, result, filename);
-        vscode.window.showInformationMessage(`Publish settings saved to ${filename}`);
+        const filename = await saveNewConfig(notesRoot, result);
+        if (!filename) return;
 
         // Check output dir is set
         if (!result.outputDir) {
@@ -526,7 +614,7 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
             writePublishConfig(notesRoot, result, filename);
         }
 
-        runConvertForConfig(notesRoot, filename, result);
+        await runConvertForConfig(notesRoot, filename, result);
         return;
     }
 
@@ -550,9 +638,8 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
     if (pick.value === '__create__') {
         const result = await runPublishWizard(notesRoot);
         if (!result) return;
-        const filename = configFilenameForInputDir(notesRoot, result.inputDir ?? '');
-        writePublishConfig(notesRoot, result, filename);
-        vscode.window.showInformationMessage(`Publish settings saved to ${filename}`);
+        const filename = await saveNewConfig(notesRoot, result);
+        if (!filename) return;
 
         if (!result.outputDir) {
             const outputDir = await pickOutputDirectory(notesRoot);
@@ -561,7 +648,7 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
             writePublishConfig(notesRoot, result, filename);
         }
 
-        runConvertForConfig(notesRoot, filename, result);
+        await runConvertForConfig(notesRoot, filename, result);
         return;
     }
 
@@ -573,7 +660,7 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
                 config.outputDir = outputDir;
                 writePublishConfig(notesRoot, config, filename);
             }
-            runConvertForConfig(notesRoot, filename, config);
+            await runConvertForConfig(notesRoot, filename, config);
         }
         return;
     }
@@ -588,7 +675,7 @@ export async function publishToHtml(notesRoot: string): Promise<void> {
         writePublishConfig(notesRoot, selected.config, selected.filename);
     }
 
-    runConvertForConfig(notesRoot, selected.filename, selected.config);
+    await runConvertForConfig(notesRoot, selected.filename, selected.config);
 }
 
 /**
@@ -607,9 +694,7 @@ export async function configurePublish(notesRoot: string): Promise<void> {
         // No configs - create new
         const result = await runPublishWizard(notesRoot);
         if (!result) return;
-        const filename = configFilenameForInputDir(notesRoot, result.inputDir ?? '');
-        writePublishConfig(notesRoot, result, filename);
-        vscode.window.showInformationMessage(`Publish settings saved to ${filename}`);
+        await saveNewConfig(notesRoot, result);
         return;
     }
 
@@ -630,9 +715,7 @@ export async function configurePublish(notesRoot: string): Promise<void> {
     if (pick.value === '__create__') {
         const result = await runPublishWizard(notesRoot);
         if (!result) return;
-        const filename = configFilenameForInputDir(notesRoot, result.inputDir ?? '');
-        writePublishConfig(notesRoot, result, filename);
-        vscode.window.showInformationMessage(`Publish settings saved to ${filename}`);
+        await saveNewConfig(notesRoot, result);
         return;
     }
 
@@ -642,16 +725,21 @@ export async function configurePublish(notesRoot: string): Promise<void> {
     const result = await runPublishWizard(notesRoot, selected.config);
     if (!result) return;
 
-    // If inputDir changed, the filename may need to change too
-    const newFilename = configFilenameForInputDir(notesRoot, result.inputDir ?? '');
-    if (newFilename !== selected.filename) {
-        // Delete old config file and write new one
+    // The config stays in its file unless its input folder changed. Then it moves to the
+    // file of the new folder, which is never the file of another folder's config.
+    const sameInput = resolveInputDir(notesRoot, result.inputDir ?? '') === resolveInputDir(notesRoot, selected.config.inputDir ?? '');
+    if (sameInput) {
+        writePublishConfig(notesRoot, result, selected.filename);
+        vscode.window.showInformationMessage(`Publish settings saved to ${selected.filename}`);
+        return;
+    }
+
+    const newFilename = await saveNewConfig(notesRoot, result);
+    if (newFilename && newFilename !== selected.filename) {
+        // The new file is written: the old one can go.
         const oldPath = path.join(notesRoot, selected.filename);
         if (fs.existsSync(oldPath)) {
             fs.unlinkSync(oldPath);
         }
     }
-
-    writePublishConfig(notesRoot, result, newFilename);
-    vscode.window.showInformationMessage(`Publish settings saved to ${newFilename}`);
 }
