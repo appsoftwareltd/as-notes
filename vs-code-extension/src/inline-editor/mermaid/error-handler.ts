@@ -2,16 +2,32 @@
  * Error handling utilities for Mermaid rendering
  */
 
+/** The line added below a message that did not fit. */
+const TRUNCATED = '... (error message truncated)';
+
 /**
- * Escape XML special characters for use in SVG text
+ * Escape XML special characters for use in SVG text. A character XML cannot hold at all (a
+ * control character, half of a surrogate pair) becomes U+FFFD: one of them anywhere makes the
+ * whole picture unreadable, and the editor then shows nothing where the error should be.
  */
 function escapeXml(text: string): string {
   return text
+    .replace(/[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '\uFFFD')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+/** The text `escapeXml` was given, from what it returned. */
+function unescapeXml(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 /**
@@ -52,7 +68,7 @@ export function createErrorSvg(errorMessage: string, width: number, height: numb
   const maxLines = Math.floor((height - 100) / 18); // 18px line height
   const displayLines = lines.slice(0, maxLines);
   if (lines.length > maxLines) {
-    displayLines.push('... (error message truncated)');
+    displayLines.push(TRUNCATED);
   }
   
   const lineHeight = 18;
@@ -80,17 +96,15 @@ export function createErrorSvg(errorMessage: string, width: number, height: numb
 }
 
 /**
- * Extract error message from error SVG
+ * Extract the error message from an error SVG made by `createErrorSvg`: its lines joined by
+ * spaces, as text (not as XML), without the note that says the message was cut short.
+ * Null when the SVG holds no message.
  */
 export function extractErrorMessage(errorSvg: string): string | null {
-  const match = errorSvg.match(/<tspan[^>]*>([^<]+)<\/tspan>/g);
-  if (match && match.length > 0) {
-    // Get the first tspan content (skip the title line)
-    const messageLines = match.slice(1).map(line => {
-      const contentMatch = line.match(/>([^<]+)</);
-      return contentMatch ? contentMatch[1] : '';
-    });
-    return messageLines.join(' ').trim() || null;
+  // Each line of the message is a tspan. The title is a text element of its own.
+  const lines = [...errorSvg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => unescapeXml(match[1]));
+  if (lines[lines.length - 1] === TRUNCATED) {
+    lines.pop();
   }
-  return null;
+  return lines.join(' ').trim() || null;
 }

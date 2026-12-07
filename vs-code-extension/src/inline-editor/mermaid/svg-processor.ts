@@ -108,8 +108,9 @@ export function processSvg(svgString: string, height: number): string {
   }
   
   // Final fallback: use reasonable default
-  // Ensure calculatedWidth is always assigned
-  if (!calculatedWidth || calculatedWidth <= 0) {
+  // Ensure calculatedWidth is always assigned, and a real size: a diagram that gives a size
+  // no number can hold ("1e400"), or none, must not give a picture as wide as "Infinitypx".
+  if (!calculatedWidth || calculatedWidth <= 0 || !Number.isFinite(calculatedWidth)) {
     // For wide charts (like gantt), assume at least 2:1 ratio
     calculatedWidth = Math.max(400, height * 2);
     if (!aspectRatio) {
