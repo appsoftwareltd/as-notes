@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { WikilinkService, Wikilink } from 'as-notes-common';
 import { FrontMatterService } from 'as-notes-common';
 import { LogService, NO_OP_LOGGER } from './LogService.js';
+import { sanitiseFileName } from './PathUtils.js';
 
 // ── Row types ──────────────────────────────────────────────────────────────
 
@@ -611,13 +612,13 @@ export class IndexService {
     }
 
     /**
-     * Get the count of back-links pointing to a given page filename.
+     * Get the count of back-links pointing to a given page filename (`Page.md`), in any case.
      * Optimised for hover tooltip display.
      */
     getBacklinkCount(pageFilename: string): number {
         this.ensureOpen();
         const result = this.db!.exec(
-            `SELECT COUNT(*) FROM links WHERE page_filename = ?`,
+            `SELECT COUNT(*) FROM links WHERE LOWER(page_filename) = LOWER(?)`,
             [pageFilename],
         );
         if (result.length === 0) { return 0; }
@@ -914,9 +915,8 @@ export class IndexService {
         this.ensureOpen();
         this.db!.run(`DELETE FROM aliases WHERE canonical_page_id = ?`, [pageId]);
 
-        const invalids = /[\/\?<>\\:\*\|":]/g;
         for (const name of aliasNames) {
-            const filename = `${name.replace(invalids, '_')}.md`;
+            const filename = `${sanitiseFileName(name)}.md`;
             this.db!.run(
                 `INSERT INTO aliases (canonical_page_id, alias_name, alias_filename) VALUES (?, ?, ?)`,
                 [pageId, name, filename],
@@ -975,13 +975,14 @@ export class IndexService {
      */
     getForwardReferencedPages(): { page_name: string; page_filename: string }[] {
         this.ensureOpen();
+        // In any case, as `resolvePageByFilename` matches: `[[my page]]` is a link to
+        // `My Page.md`, not a page still to be made. (`NOT IN` over a subquery is looked up
+        // in an index SQLite builds once, where a join on `LOWER(...)` would scan.)
         const result = this.db!.exec(
             `SELECT DISTINCT l.page_name, l.page_filename
              FROM links l
-             LEFT JOIN pages p ON p.filename = l.page_filename
-             LEFT JOIN aliases a ON LOWER(a.alias_filename) = LOWER(l.page_filename)
-             WHERE p.id IS NULL
-               AND a.id IS NULL
+             WHERE LOWER(l.page_filename) NOT IN (SELECT LOWER(filename) FROM pages)
+               AND LOWER(l.page_filename) NOT IN (SELECT LOWER(alias_filename) FROM aliases)
              ORDER BY l.page_name COLLATE NOCASE`,
         );
         if (result.length === 0) { return []; }
@@ -992,8 +993,12 @@ export class IndexService {
     }
 
     /**
-     * Resolve an alias name to its canonical page. Returns the page row or undefined.
-     * Case-insensitive match on alias_name.
+     * Resolve an alias to its canonical page. Returns the page row or undefined.
+     *
+     * `aliasName` is the alias as written (`Project: Alpha`) or the file name a link to it
+     * makes, where the characters a file name cannot hold are `_` (`Project_ Alpha`): the file
+     * service and the hover have only the second. Case-insensitive. The alias as written wins
+     * when two aliases make the same file name.
      */
     resolveAlias(aliasName: string): PageRow | undefined {
         this.ensureOpen();
@@ -1001,8 +1006,10 @@ export class IndexService {
             `SELECT p.id, p.path, p.filename, p.title, p.mtime, p.indexed_at
              FROM aliases a
              JOIN pages p ON a.canonical_page_id = p.id
-             WHERE LOWER(a.alias_name) = LOWER(?)`,
-            [aliasName],
+             WHERE LOWER(a.alias_name) = LOWER(?1) OR LOWER(a.alias_filename) = LOWER(?2)
+             ORDER BY LOWER(a.alias_name) = LOWER(?1) DESC, a.id
+             LIMIT 1`,
+            [aliasName, `${sanitiseFileName(aliasName)}.md`],
         );
         if (result.length === 0 || result[0].values.length === 0) {
             return undefined;
@@ -1075,9 +1082,9 @@ export class IndexService {
 
         // Count links matching any of these filenames
         const allFilenames = [filename, ...aliasFilenames];
-        const placeholders = allFilenames.map(() => '?').join(', ');
+        const placeholders = allFilenames.map(() => 'LOWER(?)').join(', ');
         const countResult = this.db!.exec(
-            `SELECT COUNT(*) FROM links WHERE page_filename IN (${placeholders})`,
+            `SELECT COUNT(*) FROM links WHERE LOWER(page_filename) IN (${placeholders})`,
             allFilenames,
         );
         if (countResult.length === 0) { return 0; }
@@ -1191,8 +1198,7 @@ export class IndexService {
      */
     getBacklinkChainsByName(pageName: string): BacklinkChainGroup[] {
         this.ensureOpen();
-        const invalids = /[\/\?<>\\:\*\|":]/g;
-        const filename = `${pageName.replace(invalids, '_')}.md`;
+        const filename = `${sanitiseFileName(pageName)}.md`;
         return this.buildBacklinkChainGroups([filename]);
     }
 
@@ -1323,9 +1329,8 @@ export class IndexService {
      */
     updateAliasRename(oldAliasName: string, newAliasName: string, canonicalPageId: number): void {
         this.ensureOpen();
-        const invalids = /[\/\?<>\\:\*\|":]/g;
-        const oldFilename = `${oldAliasName.replace(invalids, '_')}.md`;
-        const newFilename = `${newAliasName.replace(invalids, '_')}.md`;
+        const oldFilename = `${sanitiseFileName(oldAliasName)}.md`;
+        const newFilename = `${sanitiseFileName(newAliasName)}.md`;
 
         // Update the alias record
         this.db!.run(

@@ -94,3 +94,70 @@ describe('indexing', () => {
         );
     });
 });
+
+/**
+ * Names that resolve. A link is written with the page's or the alias's own words; the file
+ * service and the hover ask the index with the file name those words make, where the
+ * characters a file name cannot hold are `_`. Either form finds the page, in any case.
+ */
+const aliasWord = fc.constantFrom('Project', 'Alpha', 'plan', 'Q&A', 'a/b', 'What?', 'x: y', 'C:\\notes', '"quoted"', 'A*', 'under_score', '日本');
+const aliasName = fc.array(aliasWord, { minLength: 1, maxLength: 3 }).map((w) => w.join(' '));
+const sanitise = (name: string) => name.replace(/[\/\?<>\\:\*\|":]/g, '_');
+const recase = (name: string, how: number) => (how === 0 ? name : how === 1 ? name.toUpperCase() : name.toLowerCase());
+
+describe('names that resolve', () => {
+    it('finds the page of every alias, by its words and by the file name they make, in any case', async () => {
+        await fc.assert(
+            fc.asyncProperty(fc.uniqueArray(aliasName, { minLength: 1, maxLength: 4, selector: (a) => sanitise(a).toLowerCase() }), fc.nat(2), async (aliases, how) => {
+                const index = new IndexService(':memory:');
+                await index.initInMemory();
+                const yaml = aliases.map((a) => `  - "${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join('\n');
+                index.indexFileContent('notes/Canonical.md', 'Canonical.md', `---\naliases:\n${yaml}\n---\n# Canonical`, 1);
+                index.indexFileContent('Other.md', 'Other.md', '# Other', 1);
+                const stored = index.getAliasesForPage(index.getPageByPath('notes/Canonical.md')!.id).map((a) => a.alias_name);
+                expect(stored.length).toBeGreaterThan(0);
+
+                for (const alias of stored) {
+                    expect(index.resolveAlias(recase(alias, how))?.path, alias).toBe('notes/Canonical.md');
+                    expect(index.resolveAlias(recase(sanitise(alias), how))?.path, sanitise(alias)).toBe('notes/Canonical.md');
+                    expect(index.resolvePageByFilename(`${recase(sanitise(alias), how)}.md`)?.page.path).toBe('notes/Canonical.md');
+                }
+                index.close();
+            }),
+            fuzz(150),
+        );
+    });
+
+    it('lists as a forward reference no link that resolves to a page or an alias', async () => {
+        const pageName = fc.constantFrom('My Page', 'Plan', 'Garden', 'x: y', 'Q&A');
+        await fc.assert(
+            fc.asyncProperty(
+                fc.uniqueArray(pageName, { maxLength: 3, selector: (p) => sanitise(p).toLowerCase() }),
+                fc.array(aliasName, { maxLength: 2 }),
+                fc.array(fc.tuple(fc.oneof(pageName, aliasName), fc.nat(2)), { maxLength: 6 }),
+                async (pages, aliases, links) => {
+                    const index = new IndexService(':memory:');
+                    await index.initInMemory();
+                    for (const page of pages) {
+                        index.indexFileContent(`${sanitise(page)}.md`, `${sanitise(page)}.md`, `# ${page}`, 1);
+                    }
+                    const yaml = aliases.map((a) => `  - "${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join('\n');
+                    index.indexFileContent('Canonical.md', 'Canonical.md', aliases.length ? `---\naliases:\n${yaml}\n---\n` : '', 1);
+                    const text = links.map(([name, how]) => `[[${recase(name, how)}]]`).join(' and ');
+                    index.indexFileContent('Source.md', 'Source.md', text, 1);
+
+                    const forward = index.getForwardReferencedPages();
+                    for (const ref of forward) {
+                        expect(index.resolvePageByFilename(ref.page_filename), ref.page_name).toBeUndefined();
+                    }
+                    // And every link that resolves to nothing is listed.
+                    const linked = index.getLinksForPage(index.getPageByPath('Source.md')!.id);
+                    const unresolved = new Set(linked.filter((l) => !index.resolvePageByFilename(l.page_filename)).map((l) => l.page_filename));
+                    expect(new Set(forward.map((f) => f.page_filename))).toEqual(unresolved);
+                    index.close();
+                },
+            ),
+            fuzz(150),
+        );
+    });
+});

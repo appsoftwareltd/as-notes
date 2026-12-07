@@ -83,7 +83,8 @@ export class WikilinkHoverProvider implements vscode.HoverProvider {
                     }
                 }
             } else {
-                const count = this.indexService.getBacklinkCount(wikilink.pageFileName);
+                // Links are stored by the file name they make, with its extension.
+                const count = this.indexService.getBacklinkCount(`${wikilink.pageFileName}.md`);
                 if (count > 0) {
                     backlinkInfo = `\n\n$(references) ${count} backlink${count === 1 ? '' : 's'}`;
                 }
