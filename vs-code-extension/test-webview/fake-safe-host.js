@@ -37,8 +37,7 @@
                 expires: d.expires, expiryTime: d.expiryTime, icon: d.icon, groupUuid: d.groupUuid, groups,
             };
         },
-        // The editor hides a key it was showing when it draws the form again
-        send() { window.__asked.key = false; post({ type: 'entry', view: this.view(), dirty: this.dirty, seen: this.received }); },
+        send() { post({ type: 'entry', view: this.view(), dirty: this.dirty, seen: this.received }); },
         changed(send) { this.edits++; this.dirty = true; post({ type: 'dirty', dirty: true }); if (send) this.send(); },
         totp() { if (this.draft.values.otp) post({ type: 'totp', code: '123456', remaining: 17, period: 30 }); },
         handle(m) {
@@ -81,7 +80,11 @@
                     if (this.dirty) { this.history.push(copy(this.entry)); this.history = this.history.slice(-5); this.entry = copy(d); }
                     setTimeout(() => {
                         this.saves++;
-                        if (this.edits === edits) { this.draft = copy(this.entry); this.dirty = false; this.send(); post({ type: 'saved' }); }
+                        // The entry is sent either way: the history has a new version, and the editor keeps what was typed
+                        const typedMeanwhile = this.edits !== edits;
+                        if (!typedMeanwhile) { this.draft = copy(this.entry); this.dirty = false; }
+                        this.send();
+                        if (!typedMeanwhile) post({ type: 'saved' });
                         post({ type: 'saveDone' });
                     }, saveMs);
                     break;
@@ -104,6 +107,9 @@
         if (e.target.closest?.('#toggle-password')) window.__asked.password = !window.__asked.password;
         if (e.target.closest?.('#toggle-authkey')) window.__asked.key = !window.__asked.key;
     }, true);
+    // The editor hides a key it was showing when it draws the form again: with the entry it is
+    // sent, not before. This listener is added before the editor's, so it runs first.
+    window.addEventListener('message', (e) => { if (e.data?.type === 'entry') window.__asked.key = false; });
     window.acquireVsCodeApi = () => ({
         postMessage(m) {
             window.__sent.push(copy(m));

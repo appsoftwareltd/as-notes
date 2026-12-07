@@ -464,10 +464,14 @@ export class SafeEditorPanel {
             const result = await this.session.save();
             this.tree.refresh();
             // Text typed while the save ran is in the draft and not in the entry: keep both as they are
-            if (this.edits === edits) {
+            const typedMeanwhile = this.edits !== edits;
+            if (!typedMeanwhile) {
                 this.draft = createDraft(entry); // resync draft with the persisted entry
                 this.dirty = false;
-                this.sendEntry();
+            }
+            // Sent either way: the history has a new version, and the editor keeps what was typed
+            this.sendEntry();
+            if (!typedMeanwhile) {
                 void this.panel.webview.postMessage({ type: 'saved' });
             }
             // A copy is announced by the session, with where it is

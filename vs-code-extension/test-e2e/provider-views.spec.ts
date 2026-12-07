@@ -52,6 +52,11 @@ test.describe('safe editor', () => {
         await expect.poll(() => page.evaluate(() => (window as unknown as { __host: { saves: number } }).__host.saves)).toBe(1);
         await expect(field(page, 'notes')).toHaveValue('typed during the save');
         await expect(page.locator('#save')).toBeEnabled();
+        // The form is drawn again with the version that was saved in its history, around what is being typed
+        await expect(page.locator('.history-row')).toHaveCount(2);
+        await expect(field(page, 'notes')).toBeFocused();
+        await page.keyboard.type('!');
+        await expect(field(page, 'notes')).toHaveValue('typed during the save!');
     });
 
     test('keeps an authenticator key being typed when another part of the form changes', async ({ page }) => {

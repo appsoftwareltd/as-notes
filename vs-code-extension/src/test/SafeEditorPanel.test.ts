@@ -167,6 +167,28 @@ describe('what an entry the editor is sent has taken in', () => {
     });
 });
 
+describe('a save that is typed into while it runs', () => {
+    it('ends with the entry sent again: the new version in the history, the typed text kept and still unsaved', async () => {
+        const { panel } = await openEditor();
+        await panel.receive({ type: 'updateField', field: 'notes', value: 'before the save' });
+        let finish = (): void => undefined;
+        const disk = new Promise<void>((resolve) => { finish = resolve; });
+        fake.wait = () => disk;
+        const saving = panel.receive({ type: 'save' });
+        await new Promise((resolve) => setImmediate(resolve)); // the save has started
+        await panel.receive({ type: 'updateField', field: 'notes', value: 'typed during the save' });
+        panel.posted.length = 0;
+        finish();
+        await saving;
+
+        // Without it the history list would be a version behind until something else drew the form
+        const entry = panel.posted.find((m) => m.type === 'entry');
+        expect(entry).toMatchObject({ dirty: true, seen: 4, view: { notes: 'typed during the save', historyCount: 1 } });
+        expect(panel.posted.map((m) => m.type)).not.toContain('saved');
+        expect(readFakeSafe(PATH)[2]).toEqual([]);
+    });
+});
+
 describe('a secret copied from the safe', () => {
     it('is cleared from the clipboard when asked, if it is still there', async () => {
         await newSession();

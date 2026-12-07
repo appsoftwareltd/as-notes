@@ -20,12 +20,13 @@ export * from './shared.ts';
 
 type View = { title: string; username: string; password: string; url: string; notes: string; customFields: Record<string, string>; tags: string[]; attachmentNames: string[]; icon: number; groupUuid: string; expires: boolean; hasAuthenticatorKey: boolean; totp: unknown; history: unknown[] };
 type Host = { view(): View; dirty: boolean; draft: { values: Record<string, string | undefined> }; send(): void };
-type Harness = { __host?: Host; __typed?: Record<string, string>; __asked?: { password: boolean; key: boolean }; __lost?: number };
+type Harness = { __host?: Host; __typed?: Record<string, string>; __asked?: { password: boolean; key: boolean }; __lost?: number; __count?: number };
 
-const formMatchesHost = extract((state) => {
+/** The first part of the form that differs from the host's draft, or '' when none does: a broken rule then says which. */
+const formDiffersIn = extract((state): string => {
     const doc = state.document;
     const host = (state.window as unknown as { __host?: Host }).__host;
-    if (!host || !doc.querySelector('.editor')) return true;
+    if (!host || !doc.querySelector('.editor')) return '';
     const v = host.view();
     const active = doc.activeElement;
     const value = (sel: string, expected: string) => {
@@ -34,19 +35,22 @@ const formMatchesHost = extract((state) => {
     };
     const customs = [...doc.querySelectorAll<HTMLElement>('[data-custom]')].map((c) => c.dataset.custom!);
     const line = (s: string) => s.replace(/[\r\n]/g, '');
-    return value('[data-field="title"]', line(v.title)) && value('[data-field="username"]', line(v.username)) && value('[data-field="password"]', line(v.password))
-        && value('[data-field="url"]', line(v.url)) && value('[data-field="notes"]', v.notes)
-        && JSON.stringify([...customs].sort()) === JSON.stringify(Object.keys(v.customFields).sort())
-        && [...doc.querySelectorAll<HTMLInputElement>('[data-custom-input]')].every((el) => el === active || el.value === line(v.customFields[el.dataset.customInput!] ?? ''))
-        && [...doc.querySelectorAll<HTMLInputElement>('[data-rename-custom]')].every((el) => el === active || el.value === el.dataset.renameCustom)
-        && JSON.stringify([...doc.querySelectorAll<HTMLElement>('[data-attachment]')].map((a) => a.dataset.attachment)) === JSON.stringify(v.attachmentNames)
-        && doc.querySelector<HTMLElement>('.icon-opt.selected')?.dataset.icon === String(v.icon)
-        && doc.querySelectorAll('.history-row').length === v.history.length
-        && (doc.getElementById('totp-code') !== null) === (v.totp !== null)
-        && ((doc.activeElement?.id === 'group-select') || (doc.getElementById('group-select') as HTMLSelectElement).value === v.groupUuid)
-        && (doc.getElementById('expires-check') as HTMLInputElement).checked === v.expires;
+    const parts: [string, boolean][] = [
+        ['title', value('[data-field="title"]', line(v.title))], ['username', value('[data-field="username"]', line(v.username))], ['password', value('[data-field="password"]', line(v.password))],
+        ['url', value('[data-field="url"]', line(v.url))], ['notes', value('[data-field="notes"]', v.notes)],
+        ['custom fields', JSON.stringify([...customs].sort()) === JSON.stringify(Object.keys(v.customFields).sort())],
+        ['custom values', [...doc.querySelectorAll<HTMLInputElement>('[data-custom-input]')].every((el) => el === active || el.value === line(v.customFields[el.dataset.customInput!] ?? ''))],
+        ['custom names', [...doc.querySelectorAll<HTMLInputElement>('[data-rename-custom]')].every((el) => el === active || el.value === el.dataset.renameCustom)],
+        ['attachments', JSON.stringify([...doc.querySelectorAll<HTMLElement>('[data-attachment]')].map((a) => a.dataset.attachment)) === JSON.stringify(v.attachmentNames)],
+        ['icon', doc.querySelector<HTMLElement>('.icon-opt.selected')?.dataset.icon === String(v.icon)],
+        ['history', doc.querySelectorAll('.history-row').length === v.history.length],
+        ['one-time code', (doc.getElementById('totp-code') !== null) === (v.totp !== null)],
+        ['group', (doc.activeElement?.id === 'group-select') || (doc.getElementById('group-select') as HTMLSelectElement).value === v.groupUuid],
+        ['expiry', (doc.getElementById('expires-check') as HTMLInputElement).checked === v.expires],
+    ];
+    return parts.find(([, same]) => !same)?.[0] ?? '';
 });
-export const formFollowsHost = always(now(() => !formMatchesHost.current).implies(eventually(() => formMatchesHost.current).within(600, 'milliseconds')));
+export const formFollowsHost = always(now(() => formDiffersIn.current !== '').implies(eventually(() => formDiffersIn.current === '').within(600, 'milliseconds')));
 
 const saveIsRight = extract((state) => {
     const host = (state.window as unknown as { __host?: Host }).__host;
@@ -137,9 +141,12 @@ const typeDuringRedraw = registerCustomAction('typeDuringRedraw', async (documen
     const input = [...document.querySelectorAll<HTMLInputElement>(selector)][n % Math.max(1, document.querySelectorAll(selector).length)];
     if (!input) return;
     input.focus();
-    // Tags, a field's name and a key are with the host only once they are committed: type one and leave it
+    // Tags, a field's name and a key are with the host only once they are committed: type one and
+    // leave it. Each is text that was never typed before: text that was committed earlier is the
+    // host's, and a redraw may rightly show it as the host holds it (trimmed, say).
     const uncommitted = m >= 2;
-    if (uncommitted) input.value = `${input.value.slice(0, 12)}${n}`;
+    w.__count = (w.__count ?? 0) + 1;
+    if (uncommitted) input.value = `${input.value.slice(0, 10)}u${w.__count}`;
     const typed = input.value;
     const caret = Math.min(1, typed.length);
     input.setSelectionRange(caret, caret);
