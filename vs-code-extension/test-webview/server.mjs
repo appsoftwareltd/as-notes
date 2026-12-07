@@ -44,7 +44,7 @@ await esbuild.build({
         },
     }],
 });
-const { render } = require(bundle);
+const { render, NOTES } = require(bundle);
 
 /** A provider's page with the theme and its fake host, under the provider's own CSP. */
 let lastRender = Promise.resolve();
@@ -56,7 +56,9 @@ async function providerPage(name, query) {
     if (html === null) return null;
     const host = { safe: 'fake-safe-host.js', kanban: 'fake-kanban-host.js' }[name] ?? 'fake-sidebar-hosts.js';
     const nonce = /script-src 'nonce-([^']+)'/.exec(html)?.[1];
-    return html.replace('<head>', `<head><link rel="icon" href="data:,"><script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
+    // The backlinks panel's rules check each place against the sample notes it was made from
+    const notes = name === 'backlinks' ? `<script nonce="${nonce}">window.__notes = ${JSON.stringify(NOTES).replace(/</g, '\\u003c')};</script>` : '';
+    return html.replace('<head>', `<head><link rel="icon" href="data:,">${notes}<script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.map': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };

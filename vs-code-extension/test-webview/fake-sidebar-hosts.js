@@ -2,6 +2,11 @@
  * Stand-ins for the extension side of the locked-safe view (SafeLockedViewProvider), the kanban
  * sidebar (KanbanSidebarProvider) and the backlinks panel (BacklinkPanelProvider). The page's
  * name in the address says which. Commands that open a dialog in VS Code answer at once.
+ *
+ * For tests and Bombadil's rules, recorded apart from the views' own code: window.__sent holds
+ * every message a view sent, window.__pressed the action of every button pressed in the locked
+ * view, and window.__clicked the file and line of every place clicked in the backlinks panel.
+ * On the backlinks page window.__notes holds the sample notes (server.mjs adds them).
  */
 (function () {
     const params = new URLSearchParams(location.search);
@@ -58,6 +63,14 @@
     document.addEventListener('securitypolicyviolation', (e) => { if (!e.blockedURI.startsWith('data')) window.__cspViolation = `${e.violatedDirective} ${e.blockedURI}`; });
     window.__sent = [];
     window.__host = host;
+    window.__pressed = [];
+    window.__clicked = [];
+    document.addEventListener('click', (e) => {
+        const button = e.target.closest?.('[data-action]');
+        if (button && name === 'safe-locked') window.__pressed.push(button.getAttribute('data-action'));
+        const place = e.target.closest?.('[data-navigate]');
+        if (place) window.__clicked.push({ pagePath: place.getAttribute('data-navigate'), line: Number(place.getAttribute('data-line')) });
+    }, true);
     let saved = null;
     try { saved = JSON.parse(sessionStorage.getItem('state')); } catch { /* none */ }
     window.acquireVsCodeApi = () => ({

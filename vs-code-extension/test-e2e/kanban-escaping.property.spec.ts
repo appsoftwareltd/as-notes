@@ -42,6 +42,8 @@ async function drawn(page: Page, f: Fields): Promise<{ shape: string; text: stri
     await expect(page.locator('#assignee-ac-dropdown .autocomplete-option')).toHaveCount(1);
     await page.locator('#modal-label-input').focus();
     await expect(page.locator('#label-ac-dropdown .autocomplete-option')).toHaveCount(1);
+    // The list of people closes a moment after its field loses the focus
+    await expect(page.locator('#assignee-ac-dropdown')).toBeHidden();
     const result = await page.evaluate(() => ({
         shape: [...document.querySelectorAll('#app *')].map((el) => `${el.tagName.toLowerCase()}[${el.getAttributeNames().sort().join(' ')}]`).join('\n'),
         text: (document.getElementById('app') as HTMLElement).innerText,

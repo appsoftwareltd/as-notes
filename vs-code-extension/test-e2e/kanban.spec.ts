@@ -269,6 +269,17 @@ test.describe('kanban webview', () => {
         expect((await sent(page)).map((m) => m.type)).toEqual(['ready']);
     });
 
+    test('keeps a list of suggestions open when its field has the focus again at once', async ({ page }) => {
+        await open(page);
+        await laneCards(page, 'todo').nth(1).click();
+        await page.locator('#modal-assignee').focus();
+        await page.locator('#modal-label-input').focus();
+        await page.locator('#modal-assignee').focus();
+        await page.waitForTimeout(300); // longer than the moment a list stays after its field is left
+        await expect(page.locator('#assignee-ac-dropdown')).toBeVisible();
+        await expect(page.locator('#label-ac-dropdown')).toBeHidden();
+    });
+
     test('a click on the icon of a button presses the button', async ({ page }) => {
         await open(page);
         await laneCards(page, 'todo').first().click();

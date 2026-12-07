@@ -957,7 +957,8 @@ function initAutocomplete(inputId: string, dropdownId: string, getItems: () => s
     }
     function updateActive(options: NodeListOf<Element>): void { options.forEach((el, i) => el.classList.toggle('autocomplete-option-active', i === acIndex)); }
     function handleDropdownClick(e: MouseEvent): void { const opt = (e.target as Element).closest('.autocomplete-option') as HTMLElement | null; if (opt) selectItem(opt.dataset.acValue!); }
-    function handleBlur(): void { setTimeout(() => hideDropdown(), 150); }
+    // Left a moment, so a click on the list lands. A field that has the focus again by then keeps its list.
+    function handleBlur(): void { setTimeout(() => { if (document.activeElement !== input) hideDropdown(); }, 150); }
 
     input.addEventListener('input', handleInput);
     input.addEventListener('focus', handleFocus);

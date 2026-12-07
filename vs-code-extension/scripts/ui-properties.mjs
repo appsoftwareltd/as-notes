@@ -32,7 +32,7 @@ const TARGETS = {
     tasks: { path: '/test-webview/tasks.html', spec: 'scripts/ui-properties/tasks.ts', width: '420' },
     search: { path: '/test-webview/search.html', spec: 'scripts/ui-properties/search.ts', width: '420' },
     calendar: { path: '/test-webview/calendar.html', spec: 'scripts/ui-properties/calendar.ts', width: '420' },
-    safe: { path: '/test-webview/provider/safe.html', query: '?save=300', spec: 'scripts/ui-properties/safe.ts', width: '900' },
+    safe: { path: '/test-webview/provider/safe.html', query: '?save=300&key=1', spec: 'scripts/ui-properties/safe.ts', width: '900' },
     'safe-locked': { path: '/test-webview/provider/safe-locked.html', query: '?key=1', spec: 'scripts/ui-properties/sidebar.ts', width: '420' },
     'kanban-sidebar': { path: '/test-webview/provider/kanban-sidebar.html', spec: 'scripts/ui-properties/sidebar.ts', width: '420' },
     backlinks: { path: '/test-webview/provider/backlinks.html', query: '?grouped=1', spec: 'scripts/ui-properties/sidebar.ts', width: '700' },
