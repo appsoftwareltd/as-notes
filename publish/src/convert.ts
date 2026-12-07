@@ -1,215 +1,20 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import MarkdownIt, { type MarkdownIt as Markdown } from 'markdown-it';
-import { WikilinkService, wikilinkPlugin, FrontMatterService, type FrontMatterFields } from 'as-notes-common';
-import { FileResolver, type PageEntry } from './FileResolver.js';
+import { Wikilink, WikilinkService, wikilinkPlugin, FrontMatterService, type FrontMatterFields, type WikilinkResolverFn } from 'as-notes-common';
+import { FileResolver, slugify, type PageEntry } from './FileResolver.js';
 import { taskTagPlugin } from './TaskTagPlugin.js';
 import { mermaidPlugin } from './MermaidPlugin.js';
 import { mathPlugin } from './MathPlugin.js';
 import { fillTemplate } from './fillTemplate.js';
 import { liftPostHeading } from './postHeading.js';
 import { imageSizePlugin } from './ImageSizePlugin.js';
-import { escapeHtml } from './html.js';
+import { escapeHtml, unescapeHtml } from './html.js';
+import { DEFAULT_EXCLUDES, HelpRequested, PublishError, parseArgs, type CliArgs } from './args.js';
+import { OutputPlan, checkFolders, isSameFolder } from './outputs.js';
+import { discoverAssetRefs, encodePath, isLocalRef, resolveAsset, rewriteAssetPaths, type AssetRef } from './assets.js';
 import { addHeadingIds, generateToc } from './toc.js';
 import { extractExcerpt } from './excerpt.js';
-
-interface PublishConfig {
-    inputDir?: string;
-    defaultPublic?: boolean;
-    defaultAssets?: boolean;
-    layout?: string;
-    layouts?: string;
-    includes?: string;
-    theme?: string;
-    themes?: string;
-    baseUrl?: string;
-    retina?: boolean;
-    includeDrafts?: boolean;
-    stylesheets?: string[];
-    exclude?: string[];
-    outputDir?: string;
-    siteTitle?: string;
-    recentCount?: number;
-    blogIndex?: boolean;
-    staticDir?: string;
-}
-
-interface CliArgs {
-    input: string;
-    output: string;
-    config: string;
-    stylesheets: string[];
-    assets: string[];
-    exclude: string[];
-    defaultPublic: boolean;
-    defaultAssets: boolean;
-    layout: string;
-    layouts: string;
-    includes: string;
-    theme: string;
-    themes: string;
-    retina: boolean;
-    baseUrl: string;
-    includeDrafts: boolean;
-    siteTitle: string;
-    recentCount: number;
-    blogIndex: boolean;
-    staticDir: string;
-}
-
-const DEFAULT_EXCLUDES = ['templates', 'node_modules'];
-
-function loadConfigFile(configPath: string): PublishConfig {
-    const resolved = path.resolve(configPath);
-    if (!fs.existsSync(resolved)) {
-        console.error(`Config file not found: ${resolved}`);
-        process.exit(1);
-    }
-    const raw = fs.readFileSync(resolved, 'utf-8');
-    try {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-            console.error(`Config file must contain a JSON object: ${resolved}`);
-            process.exit(1);
-        }
-        return parsed as PublishConfig;
-    } catch {
-        console.error(`Invalid JSON in config file: ${resolved}`);
-        process.exit(1);
-    }
-}
-
-function parseArgs(argv: string[]): CliArgs {
-    let input = '';
-    let output = '';
-    let config = '';
-    const stylesheets: string[] = [];
-    const assets: string[] = [];
-    const exclude: string[] = [];
-    let defaultPublic = false;
-    let defaultAssets = false;
-    let layout = '';
-    let layouts = '';
-    let includes = '';
-    let theme = '';
-    let themes = '';
-    let retina = true;
-    let baseUrl = '';
-    let includeDrafts = false;
-    let siteTitle = '';
-    let recentCount = 3;
-    let blogIndex = false;
-    let staticDir = 'static';
-
-    // Track which flags were explicitly set on the CLI
-    const cliSet = new Set<string>();
-
-    for (let i = 2; i < argv.length; i++) {
-        if (argv[i] === '--input' && i + 1 < argv.length) {
-            input = argv[++i]; cliSet.add('input');
-        } else if (argv[i] === '--output' && i + 1 < argv.length) {
-            output = argv[++i]; cliSet.add('output');
-        } else if (argv[i] === '--config' && i + 1 < argv.length) {
-            config = argv[++i];
-        } else if (argv[i] === '--stylesheet' && i + 1 < argv.length) {
-            stylesheets.push(argv[++i]); cliSet.add('stylesheets');
-        } else if (argv[i] === '--asset' && i + 1 < argv.length) {
-            assets.push(argv[++i]);
-        } else if (argv[i] === '--default-public') {
-            defaultPublic = true; cliSet.add('defaultPublic');
-        } else if (argv[i] === '--default-assets') {
-            defaultAssets = true; cliSet.add('defaultAssets');
-        } else if (argv[i] === '--layout' && i + 1 < argv.length) {
-            layout = argv[++i]; cliSet.add('layout');
-        } else if (argv[i] === '--layouts' && i + 1 < argv.length) {
-            layouts = argv[++i]; cliSet.add('layouts');
-        } else if (argv[i] === '--includes' && i + 1 < argv.length) {
-            includes = argv[++i]; cliSet.add('includes');
-        } else if (argv[i] === '--themes' && i + 1 < argv.length) {
-            themes = argv[++i]; cliSet.add('themes');
-        } else if (argv[i] === '--theme' && i + 1 < argv.length) {
-            theme = argv[++i]; cliSet.add('theme');
-        } else if (argv[i] === '--retina') {
-            retina = true; cliSet.add('retina');
-        } else if (argv[i] === '--no-retina') {
-            retina = false; cliSet.add('retina');
-        } else if (argv[i] === '--base-url' && i + 1 < argv.length) {
-            baseUrl = argv[++i].replace(/\/+$/, ''); cliSet.add('baseUrl');
-        } else if (argv[i] === '--include-drafts') {
-            includeDrafts = true; cliSet.add('includeDrafts');
-        } else if (argv[i] === '--exclude' && i + 1 < argv.length) {
-            exclude.push(argv[++i]); cliSet.add('exclude');
-        } else if (argv[i] === '--static-dir' && i + 1 < argv.length) {
-            staticDir = argv[++i]; cliSet.add('staticDir');
-        }
-    }
-
-    // Merge config file values (CLI flags take precedence)
-    if (config) {
-        const configDir = path.dirname(path.resolve(config));
-        const cfg = loadConfigFile(config);
-
-        if (!cliSet.has('defaultPublic') && cfg.defaultPublic != null) defaultPublic = cfg.defaultPublic;
-        if (!cliSet.has('defaultAssets') && cfg.defaultAssets != null) defaultAssets = cfg.defaultAssets;
-        if (!cliSet.has('layout') && cfg.layout) layout = cfg.layout;
-        if (!cliSet.has('theme') && cfg.theme) theme = cfg.theme;
-        if (!cliSet.has('baseUrl') && cfg.baseUrl != null) baseUrl = String(cfg.baseUrl).replace(/\/+$/, '');
-        if (!cliSet.has('retina') && cfg.retina != null) retina = cfg.retina;
-        if (!cliSet.has('includeDrafts') && cfg.includeDrafts != null) includeDrafts = cfg.includeDrafts;
-        if (cfg.siteTitle) siteTitle = cfg.siteTitle;
-        if (cfg.recentCount != null) recentCount = cfg.recentCount;
-        if (cfg.blogIndex != null) blogIndex = cfg.blogIndex;
-        if (!cliSet.has('stylesheets') && Array.isArray(cfg.stylesheets)) {
-            for (const s of cfg.stylesheets) { if (typeof s === 'string') stylesheets.push(s); }
-        }
-        if (!cliSet.has('exclude') && Array.isArray(cfg.exclude)) {
-            for (const e of cfg.exclude) { if (typeof e === 'string') exclude.push(e); }
-        }
-        if (!cliSet.has('layouts') && cfg.layouts) layouts = path.resolve(configDir, cfg.layouts);
-        if (!cliSet.has('themes') && cfg.themes) themes = path.resolve(configDir, cfg.themes);
-        if (!cliSet.has('includes') && cfg.includes) includes = path.resolve(configDir, cfg.includes);
-        if (!cliSet.has('staticDir') && cfg.staticDir) staticDir = cfg.staticDir;
-
-        // Default --input to config's inputDir (resolved relative to config dir), then config file's parent directory
-        if (!input && cfg.inputDir) input = path.resolve(configDir, cfg.inputDir);
-        if (!input) input = configDir;
-        // Default --output from config outputDir (resolved relative to config dir)
-        if (!output && cfg.outputDir) output = path.resolve(configDir, cfg.outputDir);
-    }
-
-    // Apply default layout when neither CLI nor config set it
-    if (!layout) layout = 'docs';
-
-    if (!input || !output) {
-        console.error('Usage: asnotes-publish --input <dir> --output <dir> [options]');
-        console.error('       asnotes-publish --config <file> [options]');
-        console.error('');
-        console.error('Options:');
-        console.error('  --config <file>           Load settings from a JSON config file');
-        console.error('  --stylesheet <url|file>   Add a stylesheet (repeatable)');
-        console.error('  --asset <file>            Copy an asset file to output (repeatable)');
-        console.error('  --default-public          Treat pages as public unless public: false');
-        console.error('  --default-assets          Copy referenced assets unless assets: false');
-        console.error('  --layout <name>           Layout template: docs, blog, minimal (default: docs)');
-        console.error('  --layouts <path>          Directory containing layout template files');
-        console.error('  --includes <path>         Directory for custom headers and footers');
-        console.error('  --theme <name>            Built-in CSS theme name');
-        console.error('  --themes <path>           Directory containing custom theme CSS files');
-        console.error('  --retina                  Enable retina image sizing globally');
-        console.error('  --base-url <prefix>       URL path prefix for links/assets');
-        console.error('  --include-drafts          Include pages with draft: true');
-        console.error('  --exclude <dirname>       Exclude a directory from scanning (repeatable)');
-        console.error('  --static-dir <dirname>    Directory for static pages/files (relative to input)');
-        console.error('');
-        console.error('When --config is used, --input defaults to the config file\'s directory.');
-        console.error('CLI flags override config file values.');
-        console.error('');
-        console.error('Default excluded directories: ' + DEFAULT_EXCLUDES.join(', '));
-        process.exit(1);
-    }
-
-    return { input: path.resolve(input), output: path.resolve(output), config, stylesheets, assets, exclude, defaultPublic, defaultAssets, layout, layouts, includes, theme, themes, retina, baseUrl, includeDrafts, siteTitle, recentCount, blogIndex, staticDir };
-}
 
 interface ScannedFile {
     /** Path relative to the input root (e.g. 'notes/My Page.md') */
@@ -218,28 +23,43 @@ interface ScannedFile {
     filename: string;
 }
 
-function scanMarkdownFiles(dir: string, excludeDirs: string[] = []): ScannedFile[] {
+/** Whether a file name is a markdown note: `.md` in any case, and not an encrypted `.enc.md`. */
+function isMarkdownName(name: string): boolean {
+    const lower = name.toLowerCase();
+    return lower.endsWith('.md') && !lower.endsWith('.enc.md');
+}
+
+/**
+ * The markdown files under a folder, in the order of their file names.
+ *
+ * Not read: the folders in `excludeDirs` and the default excludes, by name at any depth; folders
+ * whose name starts with a dot (`.trash`, `.obsidian`, `.git`), which hold what a person does not
+ * mean to publish; the folder `skipDir` (the output folder, when it is inside the input); and
+ * encrypted `.enc.md` files. A symbolic link is not followed: `skipped` says which were passed.
+ */
+function scanMarkdownFiles(dir: string, excludeDirs: string[] = [], skipDir?: string, skipped: string[] = []): ScannedFile[] {
     const allExcludes = new Set([...DEFAULT_EXCLUDES, ...excludeDirs].map(d => d.toLowerCase()));
     const results: ScannedFile[] = [];
 
     function walk(currentDir: string, relativePrefix: string): void {
         const entries = fs.readdirSync(currentDir, { withFileTypes: true });
         for (const entry of entries) {
+            const relativePath = relativePrefix ? relativePrefix + '/' + entry.name : entry.name;
             if (entry.isDirectory()) {
-                if (!allExcludes.has(entry.name.toLowerCase())) {
-                    walk(path.join(currentDir, entry.name), relativePrefix ? relativePrefix + '/' + entry.name : entry.name);
+                const fullPath = path.join(currentDir, entry.name);
+                if (!allExcludes.has(entry.name.toLowerCase()) && !entry.name.startsWith('.') && !(skipDir && isSameFolder(fullPath, skipDir))) {
+                    walk(fullPath, relativePath);
                 }
-            } else if (entry.isFile() && entry.name.endsWith('.md') && !entry.name.endsWith('.enc.md')) {
-                results.push({
-                    relativePath: relativePrefix ? relativePrefix + '/' + entry.name : entry.name,
-                    filename: entry.name,
-                });
+            } else if (entry.isFile() && isMarkdownName(entry.name)) {
+                results.push({ relativePath, filename: entry.name });
+            } else if (entry.isSymbolicLink() && isMarkdownName(entry.name)) {
+                skipped.push(relativePath);
             }
         }
     }
 
     walk(dir, '');
-    results.sort((a, b) => a.filename.localeCompare(b.filename));
+    results.sort((a, b) => a.filename.localeCompare(b.filename) || (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0));
     return results;
 }
 
@@ -247,35 +67,69 @@ function stripBrackets(text: string): string {
     return text.replace(/\[\[|\]\]/g, '');
 }
 
-/** Render a page name as wikilink-aware HTML. Names containing [[ ]] are
- *  rendered through markdown-it so nested wikilinks produce separate <a> tags. */
-function renderPageName(md: Markdown, name: string, baseUrl: string): string {
-    if (!name.includes('[[')) {
-        return escapeHtml(name);
-    }
-    const wikilinkText = `[[${name}]]`;
-    let html = md.renderInline(wikilinkText);
+/** Turns a path under the output root into the address a page uses for it. */
+type Link = (target: string) => string;
+
+/**
+ * The addresses a page at `from` (a path under the output root) uses for the files of the site.
+ * With a base URL every address starts with it. Without one, addresses are relative to the
+ * page's own folder, so a page in a subfolder reaches the stylesheet with `../`.
+ */
+function linkFrom(from: string, baseUrl: string): Link {
     if (baseUrl) {
-        html = html.replace(/href="([^"]*\.html(?:#[^"]*)?)"/g, (match, href) => {
-            if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/')) {
-                return match;
-            }
-            return `href="${baseUrl}/${href}"`;
-        });
+        return target => `${baseUrl}/${target}`;
     }
-    return html;
+    const folder = path.posix.dirname(from);
+    return target => (folder === '.' ? target : path.posix.relative(folder, target));
 }
 
-function buildNav(pages: PageEntry[], currentPage: string, baseUrl: string, md?: Markdown): string {
-    const items = pages.map(p => {
-        const isCurrent = p.name === currentPage ? ' class="nav-current"' : '';
-        const rawName = p.name === 'index' ? 'Home' : (p.title || p.name);
-        if (md && rawName.includes('[[')) {
-            const rendered = renderPageName(md, rawName, baseUrl);
-            return `        <li${isCurrent}>${rendered}</li>`;
+/** Prepend the base URL to the relative `.html` links of rendered markdown (they come out as e.g. "my-page.html"). */
+function withBaseUrl(html: string, baseUrl: string): string {
+    if (!baseUrl) return html;
+    return html.replace(/href="([^"]*\.html(?:#[^"]*)?)"/g, (match, href) => {
+        // Only rewrite relative hrefs (not absolute URLs)
+        if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/')) {
+            return match;
         }
-        const href = baseUrl ? baseUrl + '/' + p.href : p.href;
-        return `        <li${isCurrent}><a href="${href}">${escapeHtml(stripBrackets(rawName))}</a></li>`;
+        return `href="${baseUrl}/${href}"`;
+    });
+}
+
+/** What the wikilink resolver is told about the page being rendered. */
+interface RenderEnv {
+    [key: string | symbol]: unknown;
+    /** The page's path under the output root. Links are made relative to its folder. */
+    from: string;
+    /** Collects the names the page links to. */
+    linked?: Set<string>;
+    /** A name that leads to a given file whatever the pages are: the page a nav entry is for. */
+    self?: { name: string; target: string; used?: boolean };
+}
+
+/** Render a page name as wikilink-aware HTML. Names containing [[ ]] are
+ *  rendered through markdown-it so nested wikilinks produce separate <a> tags.
+ *
+ *  The outer link leads to the page itself (`target`, a path under the output root), also when
+ *  the text is the page's title and not its file name: `title: Notes on [[Topic]]` on
+ *  `my-page.md` links "Notes on" to my-page.html and "Topic" to the Topic page. */
+function renderPageName(md: Markdown, name: string, target: string, from: string, baseUrl: string): string {
+    const link = linkFrom(from, baseUrl);
+    const plain = `<a href="${link(target)}">${escapeHtml(stripBrackets(name))}</a>`;
+    if (!name.includes('[[')) {
+        return plain;
+    }
+    const wikilinkText = `[[${name}]]`;
+    const env: RenderEnv = { from, self: { name: new Wikilink(wikilinkText).pageFileName, target } };
+    const html = withBaseUrl(md.renderInline(wikilinkText, env), baseUrl);
+    // Brackets that do not pair up make no outer link: the name is then one plain link
+    return env.self!.used ? html : plain;
+}
+
+function buildNav(pages: PageEntry[], currentHref: string | undefined, from: string, baseUrl: string, md: Markdown): string {
+    const items = pages.map(p => {
+        const isCurrent = p.href === currentHref ? ' class="nav-current"' : '';
+        const rawName = p.href === 'index.html' ? 'Home' : (p.title || p.name);
+        return `        <li${isCurrent}>${renderPageName(md, rawName, p.href, from, baseUrl)}</li>`;
     });
 
     return `    <nav class="site-nav">\n      <ul>\n${items.join('\n')}\n      </ul>\n    </nav>`;
@@ -511,93 +365,6 @@ function getBuiltInLayout(name: string): string {
     }
 }
 
-interface AssetRef {
-    /** Original src attribute value from HTML */
-    originalRef: string;
-    /** Resolved path relative to output root (used for both HTML rewriting and copy destination) */
-    outputRelPath: string;
-    /** Absolute source path on disk */
-    absSource: string;
-}
-
-/**
- * Extract image/asset references from rendered HTML, resolving paths relative to
- * the page's source location. Returns resolved refs suitable for path rewriting and copying.
- */
-function discoverAssetRefs(html: string, pageRelativePath: string, inputDir: string): AssetRef[] {
-    const refs: AssetRef[] = [];
-    const imgRegex = /<img[^>]+src="([^"]+)"/gi;
-    let match: RegExpExecArray | null;
-    while ((match = imgRegex.exec(html)) !== null) {
-        const src = decodeURIComponent(match[1]);
-        // Skip absolute URLs and data URIs
-        if (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('data:')) {
-            continue;
-        }
-
-        // Resolve absolute source path from the page's directory within the input dir
-        const pageDir = path.dirname(path.join(inputDir, pageRelativePath));
-        const absSource = path.resolve(pageDir, src);
-
-        // Compute output-relative path
-        const relToInput = path.relative(inputDir, absSource);
-        let outputRelPath: string;
-        if (!relToInput.startsWith('..')) {
-            // Asset is within the input directory
-            outputRelPath = relToInput.split(path.sep).join('/');
-        } else {
-            // Asset is outside the input directory: strip leading ../ segments
-            const normalized = relToInput.split(path.sep).join('/');
-            outputRelPath = normalized.replace(/^(\.\.\/)+/, '');
-        }
-
-        refs.push({ originalRef: match[1], outputRelPath, absSource });
-    }
-    return refs;
-}
-
-/** Rewrite asset src attributes in HTML to use resolved output-relative paths. */
-function rewriteAssetPaths(html: string, refs: AssetRef[], baseUrl: string): string {
-    let result = html;
-    for (const ref of refs) {
-        const prefix = baseUrl ? baseUrl + '/' : '';
-        result = result.split(`src="${ref.originalRef}"`).join(`src="${prefix}${ref.outputRelPath}"`);
-    }
-    return result;
-}
-
-/** Copy asset files to output using pre-resolved paths. */
-function copyAssets(assetRefs: AssetRef[], outputDir: string): { copied: number; warnings: string[] } {
-    const warnings: string[] = [];
-    let copied = 0;
-    const seen = new Set<string>();
-
-    for (const ref of assetRefs) {
-        // Dedup by absolute source path
-        if (seen.has(ref.absSource)) continue;
-        seen.add(ref.absSource);
-
-        if (!fs.existsSync(ref.absSource)) {
-            warnings.push(`Referenced asset not found: ${ref.originalRef}`);
-            continue;
-        }
-
-        const destPath = path.join(outputDir, ref.outputRelPath);
-
-        // Ensure destination directory exists
-        const destDir = path.dirname(destPath);
-        if (!fs.existsSync(destDir)) {
-            fs.mkdirSync(destDir, { recursive: true });
-        }
-
-        fs.copyFileSync(ref.absSource, destPath);
-        copied++;
-        console.log(`  [asset] ${ref.outputRelPath}`);
-    }
-
-    return { copied, warnings };
-}
-
 /** Read the width of an image from its file header (PNG, JPEG, GIF, WebP, BMP). */
 function getImageWidth(filePath: string): number | undefined {
     try {
@@ -669,8 +436,12 @@ function getImageWidth(filePath: string): number | undefined {
     return undefined;
 }
 
-/** Retina markdown-it plugin: transforms {.retina} attribute on images. */
-function retinaPlugin(md: Markdown, opts: { globalRetina: boolean; pageRetina: boolean; pageDir: string; inputDir: string }): void {
+/**
+ * Retina markdown-it plugin: sizes the images of a page for high-DPI displays when `retina` is
+ * on for the page (its own front matter setting, or the global one), and any image marked
+ * with {.retina} in its alt text whatever the setting.
+ */
+function retinaPlugin(md: Markdown, opts: { retina: boolean; pageDir: string }): void {
     const defaultRender = md.renderer.rules.image || function (tokens, idx, options, _env, self) {
         return self.renderToken(tokens, idx, options);
     };
@@ -681,7 +452,7 @@ function retinaPlugin(md: Markdown, opts: { globalRetina: boolean; pageRetina: b
         const altText = token.content || '';
 
         // Check if the alt text or surrounding content contains {.retina}
-        let isRetina = opts.globalRetina || opts.pageRetina;
+        let isRetina = opts.retina;
 
         // Check for {.retina} marker in alt text
         if (altText.includes('{.retina}')) {
@@ -703,7 +474,7 @@ function retinaPlugin(md: Markdown, opts: { globalRetina: boolean; pageRetina: b
 
             // Auto-set width to half intrinsic width for retina display
             if (!token.attrGet('width') && !srcAttr.startsWith('http://') && !srcAttr.startsWith('https://') && !srcAttr.startsWith('data:')) {
-                const absPath = path.resolve(opts.pageDir, decodeURIComponent(srcAttr));
+                const absPath = resolveAsset(srcAttr, 'page.md', opts.pageDir).absSource;
                 const intrinsicWidth = getImageWidth(absPath);
                 if (intrinsicWidth && intrinsicWidth > 1) {
                     token.attrSet('width', String(Math.round(intrinsicWidth / 2)));
@@ -741,8 +512,8 @@ function getRetinaCss(): string {
  * under an "Archive" heading.
  */
 function generateBlogIndexBody(pages: PageEntry[], baseUrl: string, recentCount: number): string {
-    // Separate dated and undated posts (exclude 'index')
-    const posts = pages.filter(p => p.name !== 'index');
+    // Separate dated and undated posts (exclude the home page)
+    const posts = pages.filter(p => p.href !== 'index.html');
     const dated = posts.filter(p => p.date).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const undated = posts.filter(p => !p.date);
 
@@ -765,7 +536,8 @@ function generateBlogIndexBody(pages: PageEntry[], baseUrl: string, recentCount:
             const title = escapeHtml(stripBrackets(p.title || p.name));
             lines.push('<div class="blog-card">');
             if (p.image) {
-                const imgSrc = baseUrl ? baseUrl + '/' + p.image : p.image;
+                // An image elsewhere keeps its address; a file of the site gets the base URL
+                const imgSrc = baseUrl && isLocalRef(p.image) ? baseUrl + '/' + p.image : p.image;
                 lines.push(`  <a href="${href}" class="blog-card-image"><img src="${escapeHtml(imgSrc)}" alt="${title}"></a>`);
             }
             lines.push(`  <h3><a href="${href}">${title}</a></h3>`);
@@ -896,44 +668,232 @@ function escapeXml(text: string): string {
         .replace(/'/g, '&apos;');
 }
 
-function main(): void {
-    const args = parseArgs(process.argv);
+/** A note that may be published. */
+interface SourcePage {
+    /** Path relative to the input root (e.g. 'notes/My Page.md') */
+    relativePath: string;
+    /** File name without `.md` */
+    name: string;
+    content: string;
+    fields: FrontMatterFields;
+    isPublic: boolean;
+    /** Path under the output root, for a public page */
+    href: string;
+    /** The address of the front matter image, without the base URL: a path under the output root, or an address elsewhere */
+    image?: string;
+}
+
+/** A markdown file of the static directory that is published. */
+interface StaticPage {
+    /** Path relative to the static directory */
+    relativePath: string;
+    name: string;
+    content: string;
+    fields: FrontMatterFields;
+    /** Path under the output root */
+    href: string;
+}
+
+/** Whether a path is a file that can be read, which a copy needs. */
+function isReadableFile(filePath: string): boolean {
+    try {
+        if (!fs.statSync(filePath).isFile()) return false;
+        fs.accessSync(filePath, fs.constants.R_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Put the Mermaid script before the closing body tag of a page: the last one, as page content may show the tag as text. */
+function withMermaidScript(html: string, theme: string): string {
+    const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
+    const mermaidScript = `<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.esm.min.mjs';
+mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
+</script>`;
+    const at = html.toLowerCase().lastIndexOf('</body>');
+    return at === -1 ? html + mermaidScript + '\n' : html.slice(0, at) + mermaidScript + '\n' + html.slice(at);
+}
+
+/** Run a step for one source file, so that a fault in it names the file. */
+function converting<T>(relativePath: string, step: () => T): T {
+    try {
+        return step();
+    } catch (err) {
+        if (err instanceof PublishError) throw err;
+        throw new Error(`Could not convert ${relativePath}: ${(err as Error).message}`, { cause: err });
+    }
+}
+
+/** Set once the output folder is being replaced: a fault after that leaves it incomplete. */
+let replacingOutput = false;
+
+/**
+ * Publish the notes. Everything is read, checked and rendered into a plan first. The output
+ * folder is replaced in the last step, so a run that stops before it leaves the folder as it was.
+ */
+function publish(args: CliArgs): void {
     const { input, output, stylesheets, assets, exclude, defaultPublic, defaultAssets, layout, layouts, includes, theme, themes, retina, baseUrl, includeDrafts, siteTitle, recentCount, blogIndex, staticDir } = args;
     const frontMatterService = new FrontMatterService();
     const resolvedLayoutsDir = layouts ? path.resolve(layouts) : undefined;
     const resolvedThemesDir = themes ? path.resolve(themes) : undefined;
     const resolvedIncludesDir = includes ? path.resolve(includes) : undefined;
 
-    // Wipe output directory
-    if (fs.existsSync(output)) {
-        fs.rmSync(output, { recursive: true, force: true });
+    checkFolders(input, output);
+
+    const plan = new OutputPlan();
+    let warningCount = 0;
+    const warn = (message: string): void => {
+        console.warn(`  [warning] ${message}`);
+        warningCount++;
+    };
+
+    // Scan input for markdown files (recursive, with directory exclusion)
+    // Exclude the static dir from normal page scanning (processed separately)
+    const effectiveExclude = staticDir ? [...exclude, staticDir] : exclude;
+    const notFollowed: string[] = [];
+    const allScanned = scanMarkdownFiles(input, effectiveExclude, output, notFollowed);
+    // nav.md at the root of the input is consumed for navigation, not published
+    const navFile = allScanned.find(f => f.relativePath.toLowerCase() === 'nav.md');
+    const scannedFiles = allScanned.filter(f => f !== navFile);
+    if (scannedFiles.length === 0) {
+        throw new PublishError(`No .md files found in ${input}`);
     }
-    fs.mkdirSync(output, { recursive: true });
+
+    // Read front matter for each file and determine public/draft status. Each file is judged on
+    // its own front matter, also when another folder holds a file of the same name.
+    const unreadable: string[] = [];
+    const pages: SourcePage[] = [];
+    for (const scanned of scannedFiles) {
+        const content = fs.readFileSync(path.join(input, scanned.relativePath), 'utf-8');
+        for (const problem of frontMatterService.findUnreadableFlags(content)) {
+            unreadable.push(`${scanned.relativePath}: ${problem}`);
+        }
+        for (const problem of frontMatterService.findUnreadableFlags(content, ['assets', 'retina'])) {
+            warn(`${scanned.relativePath}: ${problem} The setting is not used for this page.`);
+        }
+        const fields = frontMatterService.parseFrontMatterFields(content);
+
+        // Draft filtering (Iteration 6E)
+        const isDraft = fields.draft === true && !includeDrafts;
+        const isPublic = !isDraft && (fields.public !== undefined ? fields.public : defaultPublic);
+        pages.push({ relativePath: scanned.relativePath, name: scanned.filename.replace(/\.md$/i, ''), content, fields, isPublic, href: '' });
+    }
+
+    // Scan static dir: markdown files become pages, every other file is copied as it is
+    const staticDirAbsolute = staticDir ? path.join(input, staticDir) : '';
+    const staticPages: StaticPage[] = [];
+    const staticCopies: string[] = [];
+    if (staticDir && fs.existsSync(staticDirAbsolute)) {
+        const walkStatic = (dir: string, relPrefix: string): void => {
+            const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+            for (const entry of entries) {
+                const relativePath = relPrefix ? relPrefix + '/' + entry.name : entry.name;
+                if (entry.isDirectory()) {
+                    walkStatic(path.join(dir, entry.name), relativePath);
+                } else if (!entry.isFile()) {
+                    continue;
+                } else if (entry.name.toLowerCase().endsWith('.enc.md')) {
+                    // Encrypted notes are never published, in the static directory either
+                    console.log(`  [static] ${relativePath} skipped (encrypted)`);
+                } else if (isMarkdownName(entry.name)) {
+                    const content = fs.readFileSync(path.join(dir, entry.name), 'utf-8');
+                    const source = `${staticDir}/${relativePath}`;
+                    for (const problem of frontMatterService.findUnreadableFlags(content)) {
+                        unreadable.push(`${source}: ${problem}`);
+                    }
+                    const fields = frontMatterService.parseFrontMatterFields(content);
+                    // A static page needs no front matter, but one that says it is private or a draft is not published
+                    if (fields.public === false || (fields.draft === true && !includeDrafts)) {
+                        console.log(`  [static] ${relativePath} skipped (${fields.public === false ? 'public: false' : 'draft: true'})`);
+                        continue;
+                    }
+                    staticPages.push({ relativePath, name: entry.name.replace(/\.md$/i, ''), content, fields, href: '' });
+                } else {
+                    staticCopies.push(relativePath);
+                }
+            }
+        };
+        walkStatic(staticDirAbsolute, '');
+    }
+
+    if (unreadable.length > 0) {
+        throw new PublishError(
+            'Nothing was published: these pages say whether they are public or a draft in a way that cannot be read.\n'
+            + unreadable.map(line => `  ${line}`).join('\n'),
+        );
+    }
+    if (!pages.some(p => p.isPublic)) {
+        throw new PublishError('No public pages found. Use front matter `public: true` or pass --default-public.');
+    }
+    for (const link of notFollowed) {
+        console.log(`  [skipped] ${link} (a symbolic link: links are not followed)`);
+    }
+
+    // The files of the static directory keep the paths they have there, so they are planned first.
+    // What is planned after them makes way.
+    const staticOutputs = new Set<string>();
+    for (const relativePath of staticCopies) {
+        // The file itself is the source, so an image a static page shows is this copy and not a second one
+        const file = path.join(staticDirAbsolute, relativePath);
+        if (!isReadableFile(file)) {
+            throw new PublishError(`A file of the static directory cannot be read: ${staticDir}/${relativePath}`);
+        }
+        const planned = plan.add(relativePath, file, { copyFrom: file }, 'rename')!;
+        staticOutputs.add(planned.toLowerCase());
+        if (planned !== relativePath) {
+            warn(`${staticDir}/${relativePath} is published as ${planned}: another file of the static directory has the path ${relativePath}.`);
+        }
+    }
+    for (const page of staticPages) {
+        const source = `${staticDir}/${page.relativePath}`;
+        const relDir = path.posix.dirname(page.relativePath);
+        const wanted = (relDir === '.' ? '' : relDir + '/') + (slugify(page.name) || 'page') + '.html';
+        page.href = plan.add(wanted, source, { content: '' }, 'rename')!;
+        staticOutputs.add(page.href.toLowerCase());
+        if (page.href !== wanted) {
+            warn(`${source} is published as ${page.href}: another file of the static directory has the path ${wanted}.`);
+        }
+    }
 
     // Copy explicit --asset files into output directory
     for (const assetPath of assets) {
         const resolvedAsset = path.resolve(assetPath);
         const assetFilename = path.basename(resolvedAsset);
-        fs.copyFileSync(resolvedAsset, path.join(output, assetFilename));
-        console.log(`  [asset] ${assetFilename}`);
+        if (!isReadableFile(resolvedAsset)) {
+            throw new PublishError(`Asset not found, or not a file that can be read: ${assetPath}`);
+        }
+        if (plan.add(assetFilename, resolvedAsset, { copyFrom: resolvedAsset }, 'skip') !== null) {
+            console.log(`  [asset] ${assetFilename}`);
+        } else if (staticOutputs.has(assetFilename.toLowerCase())) {
+            warn(`--asset ${assetPath} is not copied: the static directory has a file of the same name, which is published.`);
+        } else {
+            throw new PublishError(`Two --asset files have the name ${assetFilename}, and both would be written to it. Rename one of them.`);
+        }
     }
 
     // Auto-copy local stylesheets to output (Iteration 4E)
-    const resolvedStylesheets: string[] = [];
+    // Each is a path under the output root, or an address elsewhere
+    const siteStylesheets: { local?: string; address?: string }[] = [];
     for (const s of stylesheets) {
         if (s.startsWith('http://') || s.startsWith('https://')) {
-            resolvedStylesheets.push(s);
+            siteStylesheets.push({ address: s });
         } else {
             // Local file - copy to output and reference by filename
             const resolvedPath = path.resolve(s);
-            if (fs.existsSync(resolvedPath)) {
+            if (isReadableFile(resolvedPath)) {
                 const filename = path.basename(resolvedPath);
-                fs.copyFileSync(resolvedPath, path.join(output, filename));
-                resolvedStylesheets.push((baseUrl ? baseUrl + '/' : '') + filename);
-                console.log(`  [stylesheet] ${filename}`);
+                // A second stylesheet of the same name from another folder gets a name of its own
+                const planned = plan.add(filename, resolvedPath, { copyFrom: resolvedPath }, staticOutputs.has(filename.toLowerCase()) ? 'skip' : 'rename');
+                if (planned === null) {
+                    warn(`Stylesheet ${s} is not copied: the static directory has a file of the same name, which is published.`);
+                }
+                siteStylesheets.push({ local: planned ?? filename });
+                console.log(`  [stylesheet] ${planned ?? filename}`);
             } else {
                 console.warn(`  [warning] Stylesheet not found: ${s}`);
-                resolvedStylesheets.push(s);
+                siteStylesheets.push({ address: s });
             }
         }
     }
@@ -956,8 +916,10 @@ function main(): void {
             }
         }
         if (themeCss) {
-            fs.writeFileSync(path.join(output, themeFile), themeCss, 'utf-8');
-            resolvedStylesheets.unshift((baseUrl ? baseUrl + '/' : '') + themeFile);
+            if (plan.add(themeFile, `the ${theme} theme`, { content: themeCss }, 'skip') === null) {
+                warn(`The static directory has a file ${themeFile}, which is published in place of the theme.`);
+            }
+            siteStylesheets.unshift({ local: themeFile });
         } else {
             console.log(`  [warning] Unknown theme: ${theme}`);
         }
@@ -966,126 +928,177 @@ function main(): void {
     // Add retina CSS if needed
     if (retina) {
         const retinaFile = 'retina.css';
-        fs.writeFileSync(path.join(output, retinaFile), getRetinaCss(), 'utf-8');
-        resolvedStylesheets.push((baseUrl ? baseUrl + '/' : '') + retinaFile);
-    }
-
-    // Scan input for markdown files (recursive, with directory exclusion)
-    // Exclude the static dir from normal page scanning (processed separately)
-    const effectiveExclude = staticDir ? [...exclude, staticDir] : exclude;
-    const scannedFiles = scanMarkdownFiles(input, effectiveExclude)
-        .filter(f => f.filename.toLowerCase() !== 'nav.md'); // nav.md is consumed for navigation, not published
-    if (scannedFiles.length === 0) {
-        console.error(`No .md files found in ${input}`);
-        process.exit(1);
-    }
-
-    // Detect filename collisions from different subdirectories
-    const seenFilenames = new Map<string, string>();
-    for (const f of scannedFiles) {
-        const key = f.filename.toLowerCase();
-        const prev = seenFilenames.get(key);
-        if (prev && prev !== f.relativePath) {
-            console.warn(`  [warning] Filename collision: "${f.relativePath}" and "${prev}" share the same name. The later file will overwrite.`);
+        if (plan.add(retinaFile, 'the retina styles', { content: getRetinaCss() }, 'skip') === null) {
+            warn(`The static directory has a file ${retinaFile}, which is published in place of the retina styles.`);
         }
-        seenFilenames.set(key, f.relativePath);
+        siteStylesheets.push({ local: retinaFile });
     }
+    const stylesheetsFor = (link: Link): string[] => siteStylesheets.map(s => (s.local !== undefined ? link(s.local) : s.address!));
 
-    // Build a map from page name (filename without .md) to relative path for reading
-    const pageSourcePath = new Map<string, string>();
-    // Flat filenames for FileResolver
+    // Pages by name. A wikilink names a page by its file name, so files of the same name in
+    // different folders share one link: it leads to the first public one, in the order of their paths.
+    const byName = new Map<string, SourcePage[]>();
+    for (const page of pages) {
+        const key = page.name.toLowerCase();
+        byName.set(key, [...(byName.get(key) ?? []), page]);
+    }
+    const linkedPage = (sameName: SourcePage[]): SourcePage => sameName.find(p => p.isPublic) ?? sameName[0]!;
+    const publicNames = new Set<string>();
+    const publicKeys = new Set<string>();
     const flatFilenames: string[] = [];
-
-    // Read front matter for each file and determine public/draft status
-    const pageMetadata = new Map<string, { fields: FrontMatterFields; content: string }>();
-    const publicPages = new Set<string>();
-    const nonPublicPages = new Set<string>();
-
-    for (const scanned of scannedFiles) {
-        const pageName = scanned.filename.replace(/\.md$/i, '');
-        const inputPath = path.join(input, scanned.relativePath);
-        const content = fs.readFileSync(inputPath, 'utf-8');
-        const fields = frontMatterService.parseFrontMatterFields(content);
-
-        pageMetadata.set(pageName, { fields, content });
-        pageSourcePath.set(pageName, scanned.relativePath);
-
-        // Only add to flat filenames if not already present (collision case: last wins)
-        if (!flatFilenames.includes(scanned.filename)) {
-            flatFilenames.push(scanned.filename);
+    for (const [key, sameName] of byName) {
+        const first = linkedPage(sameName);
+        flatFilenames.push(first.name + '.md');
+        if (first.isPublic) {
+            publicNames.add(first.name);
+            publicKeys.add(key);
         }
+    }
 
-        // Draft filtering (Iteration 6E)
-        if (fields.draft && !includeDrafts) {
-            nonPublicPages.add(pageName);
-            continue;
+    // Auto-generate index page if no public page is the home page and no static file is (Iteration 11B)
+    const needsAutoIndex = !publicKeys.has('index') && plan.isFree('index.html');
+    if (needsAutoIndex) {
+        // The generated page is the page "index": [[index]] leads to it, not to a placeholder
+        if (!byName.has('index')) {
+            flatFilenames.push('index.md');
         }
+        publicNames.add(byName.has('index') ? linkedPage(byName.get('index')!).name : 'index');
+        publicKeys.add('index');
+    }
 
-        const isPublic = fields.public !== undefined ? fields.public : defaultPublic;
-        if (isPublic) {
-            publicPages.add(pageName);
+    // Build resolver from ALL names (so wikilinks resolve even to non-public pages). The files
+    // that are planned at the root already are not given to a page.
+    const reserved = plan.paths().filter(p => !p.includes('/') && p.toLowerCase().endsWith('.html')).map(p => p.slice(0, -'.html'.length).toLowerCase());
+    const resolver = new FileResolver(flatFilenames, publicNames, reserved);
+    // Static pages are found by name too. They have no slug of their own here: their paths are planned above.
+    const staticNames = new FileResolver(staticPages.map(p => p.name + '.md'));
+    const staticByName = new Map<string, StaticPage>();
+    for (const page of staticPages) {
+        if (!staticByName.has(page.name.toLowerCase())) {
+            staticByName.set(page.name.toLowerCase(), page);
+        }
+    }
+
+    // Give every public page a file of its own
+    for (const sameName of byName.values()) {
+        const first = linkedPage(sameName);
+        const published = sameName.filter(p => p.isPublic);
+        for (const page of published) {
+            page.href = page === first ? resolver.resolve(page.name) : resolver.hrefForDuplicate(page.name, page.relativePath);
+            plan.add(page.href, page.relativePath, { content: '' });
+        }
+        if (sameName.length > 1 && published.length > 0) {
+            const others = published.filter(p => p !== first).map(p => `"${p.relativePath}" is published as ${p.href}`);
+            const hidden = sameName.filter(p => !p.isPublic).map(p => `"${p.relativePath}" is not public and is not published`);
+            warn(`Filename collision: ${sameName.map(p => `"${p.relativePath}"`).join(' and ')} share the same name. [[${first.name}]] links to "${first.relativePath}". ${[...others, ...hidden].join('; ')}.`);
+        }
+    }
+    if (needsAutoIndex) {
+        plan.add('index.html', 'the generated home page', { content: '' });
+    }
+    const publicPages = pages.filter(p => p.isPublic);
+    const nonPublicCount = pages.length - publicPages.length;
+
+    /** The file a wikilink leads to, as a path under the output root. */
+    const targetOf = (pageFileName: string): string => {
+        const listed = resolver.find(pageFileName);
+        if (listed && publicKeys.has(listed.toLowerCase())) {
+            return resolver.resolve(pageFileName);
+        }
+        const staticName = staticNames.find(pageFileName);
+        if (staticName) {
+            return staticByName.get(staticName.toLowerCase())!.href;
+        }
+        // A page that is not public (a dead link), or one nobody wrote (a placeholder)
+        return resolver.resolve(pageFileName);
+    };
+    const resolverFn: WikilinkResolverFn = (pageFileName, env) => {
+        const page = env as RenderEnv;
+        let target: string;
+        if (page.self && page.self.name.toLowerCase() === pageFileName.toLowerCase()) {
+            page.self.used = true;
+            target = page.self.target;
         } else {
-            nonPublicPages.add(pageName);
+            page.linked?.add(pageFileName);
+            target = targetOf(pageFileName);
         }
-    }
+        // With a base URL the links stay relative to the root here, and withBaseUrl() completes them
+        return baseUrl ? target : linkFrom(page.from ?? 'index.html', '')(target);
+    };
 
-    if (publicPages.size === 0) {
-        console.error('No public pages found. Use front matter `public: true` or pass --default-public.');
-        process.exit(1);
-    }
-
-    // Scan static dir and register its markdown filenames for wikilink resolution
-    const staticDirAbsolute = staticDir ? path.join(input, staticDir) : '';
-    const staticFiles: ScannedFile[] = [];
-    if (staticDir && fs.existsSync(staticDirAbsolute)) {
-        const walkStatic = (dir: string, relPrefix: string): void => {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
-            for (const entry of entries) {
-                if (entry.isDirectory()) {
-                    walkStatic(path.join(dir, entry.name), relPrefix ? relPrefix + '/' + entry.name : entry.name);
-                } else if (entry.isFile()) {
-                    staticFiles.push({
-                        relativePath: relPrefix ? relPrefix + '/' + entry.name : entry.name,
-                        filename: entry.name,
-                    });
-                    // Register markdown files with the resolver so wikilinks can target them
-                    if (entry.name.endsWith('.md') && !entry.name.endsWith('.enc.md')) {
-                        if (!flatFilenames.includes(entry.name)) {
-                            flatFilenames.push(entry.name);
-                        }
-                    }
-                }
+    // Assets found in pages, by source file: where each goes under the output root
+    const assetPaths = new Map<string, string>();
+    const assetLog: string[] = [];
+    const assetWarnings: string[] = [];
+    const missingAssets = new Set<string>();
+    /** Plan the copy of an asset, and set the reference to the path it gets. */
+    const planAsset = (ref: Omit<AssetRef, 'originalRef'>, written: string): void => {
+        const known = assetPaths.get(ref.absSource);
+        if (known !== undefined) {
+            ref.outputRelPath = known;
+            return;
+        }
+        if (!isReadableFile(ref.absSource)) {
+            if (!missingAssets.has(ref.absSource)) {
+                missingAssets.add(ref.absSource);
+                assetWarnings.push(`Referenced asset not found: ${written}`);
             }
-        };
-        walkStatic(staticDirAbsolute, '');
-    }
+            return;
+        }
+        // A file of the static directory is planned at this path already, by the same source
+        const planned = plan.add(ref.outputRelPath, ref.absSource, { copyFrom: ref.absSource }, 'rename')!;
+        ref.outputRelPath = planned;
+        assetPaths.set(ref.absSource, planned);
+        assetLog.push(`  [asset] ${planned}`);
+    };
+    let assetsCopied = 0;
+    const flushAssetLog = (): void => {
+        for (const line of assetLog) console.log(line);
+        assetsCopied += assetLog.length;
+        assetLog.length = 0;
+        for (const w of assetWarnings) {
+            console.log(`  [warning] ${w}`);
+            warningCount++;
+        }
+        assetWarnings.length = 0;
+    };
+    /**
+     * The front matter image of a page, as an address without the base URL. With assets on for
+     * the page, a file beside the page is copied like the images of its text.
+     */
+    const imageOf = (image: string | undefined, assetsEnabled: boolean, pageRelPath: string, inputDir: string): string | undefined => {
+        if (!image || !isLocalRef(image) || !assetsEnabled) return image;
+        const ref = resolveAsset(image, pageRelPath, inputDir);
+        planAsset(ref, image);
+        return encodePath(ref.outputRelPath) + ref.suffix;
+    };
+    /** The address of a front matter image for a page: one elsewhere as it is, a file of the site through the page's links. */
+    const imageAddress = (image: string | undefined, link: Link): string | undefined => (image && isLocalRef(image) ? link(image) : image);
 
-    // Build resolver from ALL flat filenames (so wikilinks resolve even to non-public pages)
-    const resolver = new FileResolver(flatFilenames, publicPages);
+    for (const page of publicPages) {
+        const assetsEnabled = page.fields.assets !== undefined ? page.fields.assets : defaultAssets;
+        page.image = imageOf(page.fields.image, assetsEnabled, page.relativePath, input);
+    }
 
     // Build navigation from public pages with metadata (Iteration 3)
-    const navPages: PageEntry[] = resolver.listPages()
-        .filter(p => publicPages.has(p.name))
-        .map(p => {
-            const meta = pageMetadata.get(p.name);
-            const strippedContent = meta ? frontMatterService.stripFrontMatter(meta.content) : '';
-            return {
-                ...p,
-                title: meta?.fields.title,
-                order: meta?.fields.order,
-                date: meta?.fields.date,
-                description: meta?.fields.description,
-                author: meta?.fields.author,
-                image: meta?.fields.image,
-                excerpt: extractExcerpt(strippedContent),
-            };
-        });
+    const navPages: PageEntry[] = publicPages
+        .map(p => ({
+            name: p.name,
+            href: p.href,
+            title: p.fields.title,
+            order: p.fields.order,
+            date: p.fields.date,
+            description: p.fields.description,
+            author: p.fields.author,
+            image: p.image,
+            excerpt: extractExcerpt(frontMatterService.stripFrontMatter(p.content)),
+        }));
 
     // Sort nav: ordered pages first (by order value), then unordered alphabetically (Iteration 3B)
     navPages.sort((a, b) => {
         // index always first
-        if (a.name === 'index') return -1;
-        if (b.name === 'index') return 1;
+        if (a.href === 'index.html') return -1;
+        if (b.href === 'index.html') return 1;
 
         const aHasOrder = a.order !== undefined;
         const bHasOrder = b.order !== undefined;
@@ -1097,304 +1110,240 @@ function main(): void {
         // Both unordered: alphabetical by display name
         const aName = a.title || a.name;
         const bName = b.title || b.name;
-        return aName.localeCompare(bName);
+        return aName.localeCompare(bName) || (a.href < b.href ? -1 : 1);
     });
 
-    // Auto-generate index page if no index.md exists among public pages (Iteration 11B)
-    const needsAutoIndex = !navPages.some(p => p.href === 'index.html');
     if (needsAutoIndex) {
         navPages.unshift({ name: 'index', href: 'index.html', title: 'Home' });
     }
 
     // Set up markdown-it with plugins
     const wikilinkService = new WikilinkService();
-    const md = new MarkdownIt({ html: true });
-    wikilinkPlugin(md, {
-        wikilinkService,
-        resolver: resolver.createResolverFn(),
-    });
-    md.use(taskTagPlugin);
-
-    // Add heading IDs for TOC support (Iteration 6D)
-    addHeadingIds(md);
 
     // Markdown-it instance for nav rendering (wikilink-aware page names)
     const navMd = new MarkdownIt({ html: true });
     wikilinkPlugin(navMd, {
         wikilinkService,
-        resolver: resolver.createResolverFn(),
+        resolver: resolverFn,
     });
 
-    // Custom navigation from nav.md (Iteration 12J)
-    let customNav: string | undefined;
-    const navMdPath = path.join(input, 'nav.md');
-    if (fs.existsSync(navMdPath)) {
-        const navContent = fs.readFileSync(navMdPath, 'utf-8');
-        let navHtml = navMd.render(frontMatterService.stripFrontMatter(navContent));
-        // Prepend baseUrl to resolved wikilink hrefs (they come out as e.g. "my-page.html")
-        if (baseUrl) {
-            navHtml = navHtml.replace(/href="([^"]*\.html(?:#[^"]*)?)"/g, (match, href) => {
-                // Only rewrite relative hrefs (not absolute URLs)
-                if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/')) {
-                    return match;
-                }
-                return `href="${baseUrl}/${href}"`;
-            });
+    // Custom navigation from nav.md (Iteration 12J). Rendered once for each folder that holds
+    // pages: without a base URL its links are relative to the page that shows it.
+    const navContent = navFile ? frontMatterService.stripFrontMatter(fs.readFileSync(path.join(input, navFile.relativePath), 'utf-8')) : undefined;
+    const customNavs = new Map<string, string>();
+    const navFor = (from: string, currentHref?: string): string => {
+        if (navContent === undefined) {
+            return buildNav(navPages, currentHref, from, baseUrl, navMd);
         }
-        customNav = `    <nav class="site-nav">\n${navHtml}    </nav>`;
-        console.log('  [nav] Using custom navigation from nav.md');
+        const folder = baseUrl ? '' : path.posix.dirname(from);
+        if (!customNavs.has(folder)) {
+            const env: RenderEnv = { from };
+            const navHtml = withBaseUrl(navMd.render(navContent, env), baseUrl);
+            customNavs.set(folder, `    <nav class="site-nav">\n${navHtml}    </nav>`);
+        }
+        return customNavs.get(folder)!;
+    };
+    if (navFile) {
+        console.log(`  [nav] Using custom navigation from ${navFile.relativePath}`);
     }
 
-    // Convert only public pages
-    let warningCount = 0;
-    let assetsCopied = 0;
-    const allAssetRefs: AssetRef[] = [];
-
-    for (const pageName of publicPages) {
-        const meta = pageMetadata.get(pageName)!;
-        const outputPath = path.join(output, resolver.resolve(pageName));
-
-        // Retina: page-level or global (Iteration 5)
-        const pageRetina = meta.fields.retina === true;
-        const effectiveRetina = retina || pageRetina;
-
-        // Apply retina plugin per-page
+    /** A markdown-it instance for one page, with every plugin. */
+    const markdownFor = (pageDir: string, pageRetina: boolean): Markdown => {
         const pageMd = new MarkdownIt({ html: true });
         wikilinkPlugin(pageMd, {
             wikilinkService,
-            resolver: resolver.createResolverFn(),
+            resolver: resolverFn,
         });
         pageMd.use(taskTagPlugin);
         pageMd.use(mermaidPlugin);
         pageMd.use(mathPlugin);
         pageMd.use(imageSizePlugin);
         addHeadingIds(pageMd);
-        const pageRelPath = pageSourcePath.get(pageName) || pageName + '.md';
-        const pageDir = path.dirname(path.join(input, pageRelPath));
-        retinaPlugin(pageMd, { globalRetina: retina, pageRetina, pageDir, inputDir: input });
+        retinaPlugin(pageMd, { retina: pageRetina, pageDir });
+        return pageMd;
+    };
 
-        // Strip front matter before rendering
-        const strippedMarkdown = frontMatterService.stripFrontMatter(meta.content);
-        let htmlBody = pageMd.render(strippedMarkdown);
-
-        // Asset discovery, path rewriting, and copying (Iteration 2, 12J)
-        const assetsEnabled = meta.fields.assets !== undefined ? meta.fields.assets : defaultAssets;
-        if (assetsEnabled) {
-            const refs = discoverAssetRefs(htmlBody, pageRelPath, input);
-            htmlBody = rewriteAssetPaths(htmlBody, refs, baseUrl);
-            allAssetRefs.push(...refs);
-        }
-
-        // Prepend baseUrl to wikilink hrefs in article body (Iteration 12O)
-        if (baseUrl) {
-            htmlBody = htmlBody.replace(/href="([^"]*\.html(?:#[^"]*)?)"/g, (match, href) => {
-                if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/')) {
-                    return match;
-                }
-                return `href="${baseUrl}/${href}"`;
-            });
-        }
-
-        // Check for links to non-public pages and log warnings
-        for (const npPage of nonPublicPages) {
-            const href = resolver.resolve(npPage);
-            if (htmlBody.includes(`href="${href}"`)) {
-                console.warn(`  [warning] ${pageName} links to non-public page "${npPage}" (dead link)`);
-                warningCount++;
+    /** Warn about each page a rendered page links to that is not public. */
+    const warnOfDeadLinks = (pageName: string, linked: Set<string>): void => {
+        const dead = new Set<string>();
+        for (const name of linked) {
+            const listed = resolver.find(name);
+            if (listed && !publicKeys.has(listed.toLowerCase()) && !staticNames.find(name)) {
+                dead.add(listed);
             }
         }
-
-        // Title from front matter or filename (Iteration 3A, 12F: strip brackets)
-        const title = meta.fields.title
-            ? stripBrackets(meta.fields.title)
-            : (pageName === 'index' ? 'Home' : stripBrackets(pageName));
-
-        // Per-page layout override (Iteration 4C)
-        const pageLayout = meta.fields.layout || layout;
-
-        // Generate TOC (Iteration 6D)
-        const toc = generateToc(htmlBody);
-
-        // Detect mermaid/math content for script/CSS injection
-        const hasMermaid = htmlBody.includes('<pre class="mermaid">');
-        const hasMath = htmlBody.includes('class="katex"');
-
-        // Per-page stylesheets: add KaTeX CSS if math is present
-        const pageStylesheets = hasMath
-            ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
-            : resolvedStylesheets;
-
-        const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
-        let html = wrapHtml(title, nav, htmlBody, {
-            stylesheets: pageStylesheets,
-            description: meta.fields.description,
-            date: meta.fields.date,
-            author: meta.fields.author,
-            image: meta.fields.image,
-            toc,
-            layout: pageLayout,
-            layoutsDir: resolvedLayoutsDir,
-            includesDir: resolvedIncludesDir,
-            baseUrl,
-            homeLink: pageLayout === 'blog' && pageName !== 'index',
-            heading: pageLayout === 'blog' && pageName !== 'index',
-            siteTitle,
-        });
-
-        // Inject mermaid script before </body> if page has mermaid diagrams
-        if (hasMermaid) {
-            const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
-            const mermaidScript = `<script type="module">
-import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.esm.min.mjs';
-mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
-</script>`;
-            html = html.replace('</body>', mermaidScript + '\n</body>');
+        for (const npPage of dead) {
+            warn(`${pageName} links to non-public page "${npPage}" (dead link)`);
         }
+    };
 
-        fs.writeFileSync(outputPath, html, 'utf-8');
-        console.log(`  ${pageName}.md -> ${path.basename(outputPath)}`);
+    // Convert only public pages
+    for (const page of publicPages) {
+        converting(page.relativePath, () => {
+            const meta = page;
+            const pageName = page.name;
+            const link = linkFrom(page.href, baseUrl);
+
+            // Retina: the page's own setting, or the global one (Iteration 5)
+            const pageRetina = meta.fields.retina !== undefined ? meta.fields.retina : retina;
+
+            // Apply retina plugin per-page
+            const pageDir = path.dirname(path.join(input, page.relativePath));
+            const pageMd = markdownFor(pageDir, pageRetina);
+
+            // Strip front matter before rendering
+            const strippedMarkdown = frontMatterService.stripFrontMatter(meta.content);
+            const env: RenderEnv = { from: page.href, linked: new Set() };
+            let htmlBody = pageMd.render(strippedMarkdown, env);
+
+            // Asset discovery, path rewriting, and copying (Iteration 2, 12J)
+            const assetsEnabled = meta.fields.assets !== undefined ? meta.fields.assets : defaultAssets;
+            if (assetsEnabled) {
+                const refs = discoverAssetRefs(htmlBody, page.relativePath, input);
+                for (const ref of refs) planAsset(ref, unescapeHtml(ref.originalRef));
+                htmlBody = rewriteAssetPaths(htmlBody, refs, link);
+            }
+
+            // Prepend baseUrl to wikilink hrefs in article body (Iteration 12O)
+            htmlBody = withBaseUrl(htmlBody, baseUrl);
+
+            // Check for links to non-public pages and log warnings
+            warnOfDeadLinks(pageName, env.linked!);
+
+            // Title from front matter or filename (Iteration 3A, 12F: strip brackets)
+            const isHome = page.href === 'index.html';
+            const title = meta.fields.title
+                ? stripBrackets(meta.fields.title)
+                : (isHome ? 'Home' : stripBrackets(pageName));
+
+            // Per-page layout override (Iteration 4C)
+            const pageLayout = meta.fields.layout || layout;
+
+            // Generate TOC (Iteration 6D)
+            const toc = generateToc(htmlBody);
+
+            // Detect mermaid/math content for script/CSS injection
+            const hasMermaid = htmlBody.includes('<pre class="mermaid">');
+            const hasMath = htmlBody.includes('class="katex"');
+
+            // Per-page stylesheets: add KaTeX CSS if math is present
+            const pageStylesheets = hasMath
+                ? [...stylesheetsFor(link), 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
+                : stylesheetsFor(link);
+
+            const nav = navFor(page.href, page.href);
+            let html = wrapHtml(title, nav, htmlBody, {
+                stylesheets: pageStylesheets,
+                description: meta.fields.description,
+                date: meta.fields.date,
+                author: meta.fields.author,
+                image: imageAddress(page.image, link),
+                toc,
+                layout: pageLayout,
+                layoutsDir: resolvedLayoutsDir,
+                includesDir: resolvedIncludesDir,
+                baseUrl,
+                homeLink: pageLayout === 'blog' && !isHome,
+                heading: pageLayout === 'blog' && !isHome,
+                siteTitle,
+            });
+
+            // Inject mermaid script before </body> if page has mermaid diagrams
+            if (hasMermaid) {
+                html = withMermaidScript(html, theme);
+            }
+
+            plan.add(page.href, page.relativePath, { content: html });
+            console.log(`  ${pageName}.md -> ${page.href}`);
+        });
     }
 
     // Copy discovered assets (Iteration 2, 12J: resolved paths)
-    if (allAssetRefs.length > 0) {
-        const result = copyAssets(allAssetRefs, output);
-        assetsCopied = result.copied;
-        for (const w of result.warnings) {
-            console.log(`  [warning] ${w}`);
-            warningCount++;
-        }
-    }
+    flushAssetLog();
 
     // Process static directory: convert markdown to HTML, copy other files verbatim
     const staticPageEntries: PageEntry[] = [];
-    if (staticDir && staticFiles.length > 0) {
-        for (const sf of staticFiles) {
-            const srcPath = path.join(staticDirAbsolute, sf.relativePath);
-            const isMarkdown = sf.filename.endsWith('.md') && !sf.filename.endsWith('.enc.md');
+    for (const page of staticPages) {
+        const source = `${staticDir}/${page.relativePath}`;
+        converting(source, () => {
+            // Convert markdown to HTML with full plugin pipeline
+            const fields = page.fields;
+            const strippedMarkdown = frontMatterService.stripFrontMatter(page.content);
+            const pageName = page.name;
+            const pageLayout = fields.layout || layout;
+            const link = linkFrom(page.href, baseUrl);
 
-            if (isMarkdown) {
-                // Convert markdown to HTML with full plugin pipeline
-                const content = fs.readFileSync(srcPath, 'utf-8');
-                const fields = frontMatterService.parseFrontMatterFields(content);
-                const strippedMarkdown = frontMatterService.stripFrontMatter(content);
+            // Set up markdown-it for this static page
+            const pageDir = path.dirname(path.join(staticDirAbsolute, page.relativePath));
+            const staticMd = markdownFor(pageDir, fields.retina !== undefined ? fields.retina : retina);
 
-                const pageName = sf.filename.replace(/\.md$/i, '');
-                const pageLayout = fields.layout || layout;
+            const env: RenderEnv = { from: page.href, linked: new Set() };
+            let htmlBody = staticMd.render(strippedMarkdown, env);
 
-                // Determine output path preserving directory structure
-                const relDir = path.dirname(sf.relativePath);
-                const outputSlug = resolver.resolve(pageName);
-                const outputRelPath = relDir === '.' ? outputSlug : relDir + '/' + outputSlug;
-                const outputPath = path.join(output, outputRelPath);
-
-                // Ensure output directory exists
-                const outputDirPath = path.dirname(outputPath);
-                if (!fs.existsSync(outputDirPath)) {
-                    fs.mkdirSync(outputDirPath, { recursive: true });
-                }
-
-                // Set up markdown-it for this static page
-                const staticMd = new MarkdownIt({ html: true });
-                wikilinkPlugin(staticMd, {
-                    wikilinkService,
-                    resolver: resolver.createResolverFn(),
-                });
-                staticMd.use(taskTagPlugin);
-                staticMd.use(mermaidPlugin);
-                staticMd.use(mathPlugin);
-                staticMd.use(imageSizePlugin);
-                addHeadingIds(staticMd);
-                const pageDir = path.dirname(srcPath);
-                retinaPlugin(staticMd, { globalRetina: retina, pageRetina: fields.retina === true, pageDir, inputDir: staticDirAbsolute });
-
-                let htmlBody = staticMd.render(strippedMarkdown);
-
-                // Asset discovery for static markdown pages
-                if (defaultAssets || fields.assets) {
-                    const refs = discoverAssetRefs(htmlBody, sf.relativePath, staticDirAbsolute);
-                    htmlBody = rewriteAssetPaths(htmlBody, refs, baseUrl);
-                    // Copy static page assets
-                    if (refs.length > 0) {
-                        const result = copyAssets(refs, output);
-                        assetsCopied += result.copied;
-                        for (const w of result.warnings) {
-                            console.log(`  [warning] ${w}`);
-                            warningCount++;
-                        }
-                    }
-                }
-
-                // Prepend baseUrl to wikilink hrefs
-                if (baseUrl) {
-                    htmlBody = htmlBody.replace(/href="([^"]*\.html(?:#[^"]*)?)"/g, (match, href) => {
-                        if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('/')) {
-                            return match;
-                        }
-                        return `href="${baseUrl}/${href}"`;
-                    });
-                }
-
-                const title = fields.title ? stripBrackets(fields.title) : stripBrackets(pageName);
-                const toc = generateToc(htmlBody);
-
-                const hasMermaid = htmlBody.includes('<pre class="mermaid">');
-                const hasMath = htmlBody.includes('class="katex"');
-                const pageStylesheets = hasMath
-                    ? [...resolvedStylesheets, 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
-                    : resolvedStylesheets;
-
-                const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
-                let html = wrapHtml(title, nav, htmlBody, {
-                    stylesheets: pageStylesheets,
-                    description: fields.description,
-                    date: fields.date,
-                    author: fields.author,
-                    image: fields.image,
-                    toc,
-                    layout: pageLayout,
-                    layoutsDir: resolvedLayoutsDir,
-                    includesDir: resolvedIncludesDir,
-                    baseUrl,
-                    siteTitle,
-                });
-
-                if (hasMermaid) {
-                    const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
-                    const mermaidScript = `<script type="module">\nimport mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.esm.min.mjs';\nmermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });\n</script>`;
-                    html = html.replace('</body>', mermaidScript + '\n</body>');
-                }
-
-                fs.writeFileSync(outputPath, html, 'utf-8');
-                console.log(`  [static] ${sf.relativePath} -> ${outputRelPath}`);
-
-                // Track for sitemap
-                staticPageEntries.push({
-                    name: pageName,
-                    href: outputRelPath,
-                    title: fields.title || pageName,
-                    date: fields.date,
-                    description: fields.description,
-                });
-            } else {
-                // Non-markdown file: copy verbatim preserving directory structure
-                const outputPath = path.join(output, sf.relativePath);
-                const outputDirPath = path.dirname(outputPath);
-                if (!fs.existsSync(outputDirPath)) {
-                    fs.mkdirSync(outputDirPath, { recursive: true });
-                }
-                fs.copyFileSync(srcPath, outputPath);
-                console.log(`  [static] ${sf.relativePath}`);
+            // Asset discovery for static markdown pages
+            const assetsEnabled = fields.assets !== undefined ? fields.assets : defaultAssets;
+            if (assetsEnabled) {
+                const refs = discoverAssetRefs(htmlBody, page.relativePath, staticDirAbsolute);
+                for (const ref of refs) planAsset(ref, unescapeHtml(ref.originalRef));
+                htmlBody = rewriteAssetPaths(htmlBody, refs, link);
             }
-        }
-    }
 
-    // Generate placeholder pages for missing wikilink targets (excluding non-public pages)
-    const missingTargets = resolver.getMissingTargets();
+            // Prepend baseUrl to wikilink hrefs
+            htmlBody = withBaseUrl(htmlBody, baseUrl);
+            warnOfDeadLinks(source, env.linked!);
+
+            const title = fields.title ? stripBrackets(fields.title) : stripBrackets(pageName);
+            const toc = generateToc(htmlBody);
+
+            const hasMermaid = htmlBody.includes('<pre class="mermaid">');
+            const hasMath = htmlBody.includes('class="katex"');
+            const pageStylesheets = hasMath
+                ? [...stylesheetsFor(link), 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css']
+                : stylesheetsFor(link);
+
+            const nav = navFor(page.href);
+            let html = wrapHtml(title, nav, htmlBody, {
+                stylesheets: pageStylesheets,
+                description: fields.description,
+                date: fields.date,
+                author: fields.author,
+                image: imageAddress(imageOf(fields.image, assetsEnabled, page.relativePath, staticDirAbsolute), link),
+                toc,
+                layout: pageLayout,
+                layoutsDir: resolvedLayoutsDir,
+                includesDir: resolvedIncludesDir,
+                baseUrl,
+                siteTitle,
+            });
+
+            if (hasMermaid) {
+                html = withMermaidScript(html, theme);
+            }
+
+            plan.add(page.href, source, { content: html });
+            console.log(`  [static] ${page.relativePath} -> ${page.href}`);
+            flushAssetLog();
+
+            // Track for sitemap
+            staticPageEntries.push({
+                name: pageName,
+                href: page.href,
+                title: fields.title || pageName,
+                date: fields.date,
+                description: fields.description,
+            });
+        });
+    }
+    // Non-markdown files: copied verbatim preserving directory structure
+    for (const relativePath of staticCopies) {
+        console.log(`  [static] ${relativePath}`);
+    }
 
     // Auto-generate index.html if no index.md was found (Iteration 11B)
     // Generate as direct HTML to handle page names with brackets cleanly (Iteration 12F)
     if (needsAutoIndex) {
         const useBlogIndex = blogIndex || layout === 'blog';
+        const link = linkFrom('index.html', baseUrl);
         let indexBody: string;
 
         if (useBlogIndex) {
@@ -1403,25 +1352,17 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
         } else {
             // Standard flat index
             const indexItems = navPages
-                .filter(p => p.name !== 'index')
-                .map(p => {
-                    const rawName = p.title || p.name;
-                    if (rawName.includes('[[')) {
-                        const rendered = renderPageName(navMd, rawName, baseUrl);
-                        return `<li>${rendered}</li>`;
-                    }
-                    const href = baseUrl ? baseUrl + '/' + p.href : p.href;
-                    return `<li><a href="${href}">${escapeHtml(stripBrackets(rawName))}</a></li>`;
-                });
+                .filter(p => p.href !== 'index.html')
+                .map(p => `<li>${renderPageName(navMd, p.title || p.name, p.href, 'index.html', baseUrl)}</li>`);
             indexBody = `<h1 id="home">Home</h1>\n<ul>\n${indexItems.join('\n')}\n</ul>`;
         }
 
         const indexToc = generateToc(indexBody);
         const titleText = siteTitle || 'Home';
 
-        const nav = customNav ?? buildNav(navPages, 'index', baseUrl, navMd);
+        const nav = navFor('index.html', 'index.html');
         const indexHtml = wrapHtml(titleText, nav, indexBody, {
-            stylesheets: resolvedStylesheets,
+            stylesheets: stylesheetsFor(link),
             toc: indexToc,
             layout,
             layoutsDir: resolvedLayoutsDir,
@@ -1429,47 +1370,84 @@ mermaid.initialize({ startOnLoad: true, theme: '${mermaidTheme}' });
             baseUrl,
             siteTitle,
         });
-        fs.writeFileSync(path.join(output, 'index.html'), indexHtml, 'utf-8');
+        plan.add('index.html', 'the generated home page', { content: indexHtml });
         console.log(`  [info] No index.md found - generating ${useBlogIndex ? 'blog' : 'page'} index`);
-
-
     }
+
+    // Generate placeholder pages for missing wikilink targets. A link to a page that is not
+    // public is a dead link, and gets no placeholder: the resolver does not count it as missing.
+    const missingTargets = resolver.getMissingTargets();
     for (const pageName of missingTargets) {
-        if (nonPublicPages.has(pageName) || flatFilenames.some(f => f.replace(/\.md$/i, '').toLowerCase() === pageName.toLowerCase() && nonPublicPages.has(f.replace(/\.md$/i, '')))) {
-            continue;
-        }
-
-        const outputPath = path.join(output, resolver.resolve(pageName));
-        const nav = customNav ?? buildNav(navPages, pageName, baseUrl, navMd);
+        const href = resolver.resolve(pageName);
+        const nav = navFor(href);
         const body = `    <h1>${escapeHtml(stripBrackets(pageName))}</h1>\n    <p class="missing-page">This page has not been created yet.</p>`;
-        const html = wrapHtml(stripBrackets(pageName), nav, body, { stylesheets: resolvedStylesheets, layout, layoutsDir: resolvedLayoutsDir, includesDir: resolvedIncludesDir, baseUrl });
+        const html = wrapHtml(stripBrackets(pageName), nav, body, { stylesheets: stylesheetsFor(linkFrom(href, baseUrl)), layout, layoutsDir: resolvedLayoutsDir, includesDir: resolvedIncludesDir, baseUrl });
 
-        fs.writeFileSync(outputPath, html, 'utf-8');
-        console.log(`  [missing] ${path.basename(outputPath)} (placeholder)`);
+        plan.add(href, `the placeholder for [[${pageName}]]`, { content: html });
+        console.log(`  [missing] ${href} (placeholder)`);
     }
 
     // Generate sitemap.xml (Iteration 6B) — includes static pages
     const sitemapPages = [...navPages, ...staticPageEntries];
     const sitemapXml = generateSitemap(sitemapPages, baseUrl);
-    fs.writeFileSync(path.join(output, 'sitemap.xml'), sitemapXml, 'utf-8');
-    console.log('  [sitemap] sitemap.xml');
+    if (plan.add('sitemap.xml', 'the sitemap', { content: sitemapXml }, 'skip') === null) {
+        warn('The static directory has a file sitemap.xml, which is published in place of the generated sitemap.');
+    } else {
+        console.log('  [sitemap] sitemap.xml');
+    }
 
     // Generate RSS feed (Iteration 6C)
     const rssFeed = generateRssFeed(navPages, baseUrl, siteTitle || 'AS Notes Site');
-    fs.writeFileSync(path.join(output, 'feed.xml'), rssFeed, 'utf-8');
-    console.log('  [rss] feed.xml');
+    if (plan.add('feed.xml', 'the feed', { content: rssFeed }, 'skip') === null) {
+        warn('The static directory has a file feed.xml, which is published in place of the generated feed.');
+    } else {
+        console.log('  [rss] feed.xml');
+    }
 
-    const totalFiles = publicPages.size;
-    const placeholders = [...missingTargets].filter(t => !nonPublicPages.has(t)).length;
+    // Everything is checked and rendered: replace the output folder
+    replacingOutput = true;
+    plan.commit(output);
+    replacingOutput = false;
+
+    const totalFiles = publicPages.length;
+    const placeholders = missingTargets.size;
     console.log(`\nConverted ${totalFiles} page(s), generated ${placeholders} placeholder(s) -> ${output}`);
     if (assetsCopied > 0) {
         console.log(`Copied ${assetsCopied} asset(s)`);
     }
-    if (nonPublicPages.size > 0) {
-        console.log(`Skipped ${nonPublicPages.size} non-public page(s)`);
+    if (nonPublicCount > 0) {
+        console.log(`Skipped ${nonPublicCount} non-public page(s)`);
     }
     if (warningCount > 0) {
         console.log(`${warningCount} warning(s)`);
+    }
+}
+
+/**
+ * Run the publisher for a command line. A run that cannot go on says why in plain words and
+ * ends with exit code 1. A fault of the publisher itself is also told in plain words, with the
+ * page it happened on, and then with the detail a bug report needs.
+ */
+function main(): void {
+    try {
+        publish(parseArgs(process.argv));
+    } catch (err) {
+        if (err instanceof HelpRequested) {
+            console.log(err.message);
+            return;
+        }
+        if (err instanceof PublishError) {
+            console.error(err.message);
+            process.exit(1);
+        }
+        const fault = err as Error;
+        console.error(`asnotes-publish stopped: ${fault.message}`);
+        console.error(replacingOutput
+            ? 'It stopped while writing the site, so the output folder is incomplete. Run the publish again.'
+            : 'Nothing was written: the output folder is as it was.');
+        console.error('\nDetails, for a bug report:');
+        console.error(fault.cause instanceof Error ? fault.cause.stack : fault.stack);
+        process.exit(1);
     }
 }
 

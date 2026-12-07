@@ -772,19 +772,53 @@ describe('retina images', () => {
     });
 
     it('should strip {.retina} from alt text and add retina class', () => {
-        fs.writeFileSync(path.join(inputDir, 'Hello.md'), '---\npublic: true\n---\n# Hello\n\n![my image {.retina}](photo.png)\n');
-        run(['--input', inputDir, '--output', outputDir, '--default-public']);
+        // Retina is off for the run, so the class can only come from the marker on the one image
+        fs.writeFileSync(path.join(inputDir, 'Hello.md'), '---\npublic: true\n---\n# Hello\n\n![my image {.retina}](photo.png)\n\n![other image](other.png)\n');
+        run(['--input', inputDir, '--output', outputDir, '--default-public', '--no-retina']);
         const html = fs.readFileSync(path.join(outputDir, 'hello.html'), 'utf-8');
-        expect(html).toContain('class="retina"');
-        expect(html).toContain('alt="my image"');
+        expect(html).toContain('<img src="photo.png" alt="my image" class="retina">');
+        expect(html).toContain('<img src="other.png" alt="other image">');
         expect(html).not.toContain('{.retina}');
     });
 
-    it('should add retina class to all images when --retina flag is used', () => {
+    it('should add retina class to all images by default and with --retina, and to none with --no-retina', () => {
         fs.writeFileSync(path.join(inputDir, 'Hello.md'), '---\npublic: true\n---\n# Hello\n\n![photo](photo.png)\n');
-        run(['--input', inputDir, '--output', outputDir, '--default-public', '--retina']);
-        const html = fs.readFileSync(path.join(outputDir, 'hello.html'), 'utf-8');
-        expect(html).toContain('class="retina"');
+        const published = (...flags: string[]) => {
+            run(['--input', inputDir, '--output', outputDir, '--default-public', ...flags]);
+            return fs.readFileSync(path.join(outputDir, 'hello.html'), 'utf-8');
+        };
+        expect(published()).toContain('class="retina"');
+        expect(published('--retina')).toContain('class="retina"');
+        expect(published('--no-retina')).not.toContain('retina');
+        expect(fs.existsSync(path.join(outputDir, 'retina.css'))).toBe(false);
+    });
+
+    it('should turn retina on with --retina when the config file turns it off', () => {
+        fs.writeFileSync(path.join(inputDir, 'Hello.md'), '---\npublic: true\n---\n# Hello\n\n![photo](photo.png)\n');
+        const config = path.join(tmpDir, 'asnotes-publish.json');
+        fs.writeFileSync(config, JSON.stringify({ retina: false, inputDir: './notes', outputDir: './site' }));
+        run(['--config', config]);
+        expect(fs.readFileSync(path.join(outputDir, 'hello.html'), 'utf-8')).not.toContain('retina');
+        run(['--config', config, '--retina']);
+        expect(fs.readFileSync(path.join(outputDir, 'hello.html'), 'utf-8')).toContain('class="retina"');
+    });
+
+    it('should let a page turn retina off for itself with retina: false, and on with retina: true', () => {
+        fs.writeFileSync(path.join(inputDir, 'photo.png'), createMinimalPng(400, 200));
+        fs.writeFileSync(path.join(inputDir, 'Off.md'), '---\nretina: false\n---\n![photo](photo.png)\n\n![marked {.retina}](photo.png)\n');
+        fs.writeFileSync(path.join(inputDir, 'On.md'), '---\nretina: true\n---\n![photo](photo.png)\n');
+        fs.writeFileSync(path.join(inputDir, 'Unset.md'), '![photo](photo.png)\n');
+        const published = (name: string, ...flags: string[]) => {
+            run(['--input', inputDir, '--output', outputDir, '--default-public', ...flags]);
+            return fs.readFileSync(path.join(outputDir, name), 'utf-8');
+        };
+        // Retina on for the run: the page that says false has plain images, except the one it marks
+        expect(published('off.html')).toContain('<img src="photo.png" alt="photo">');
+        expect(published('off.html')).toContain('<img src="photo.png" alt="marked" class="retina" width="200">');
+        expect(published('unset.html')).toContain('<img src="photo.png" alt="photo" class="retina" width="200">');
+        // Retina off for the run: the page that says true has it
+        expect(published('on.html', '--no-retina')).toContain('<img src="photo.png" alt="photo" class="retina" width="200">');
+        expect(published('unset.html', '--no-retina')).toContain('<img src="photo.png" alt="photo">');
     });
 
     it('should set width to half intrinsic width for retina PNG images', () => {
