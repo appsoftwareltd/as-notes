@@ -37,8 +37,8 @@ export function wikilinkPlugin(
 /**
  * markdown-it inline rule that detects `[[...]]` patterns and emits link tokens.
  *
- * When `silent` is true the rule only reports whether it matches (no token output).
- * When false, it produces `link_open` / `text` / `link_close` token sequences
+ * When `silent` is true the rule reports whether it matches and moves past the match, with no
+ * token output. When false, it produces `link_open` / `text` / `link_close` token sequences
  * for each non-overlapping segment of the wikilink — handling nesting correctly.
  */
 function wikilinkInlineRule(
@@ -66,22 +66,25 @@ function wikilinkInlineRule(
     const endPos = findOutermostClose(src, pos, max);
     if (endPos === -1) return false;
 
-    // Validation only — don't produce tokens
-    if (silent) return true;
-
     // Parse the wikilink text using the full parser
     const fullText = src.substring(pos, endPos + 1);
     const wikilinks = wikilinkService.extractWikilinks(fullText, false, false);
     if (wikilinks.length === 0) return false;
 
-    const segments = wikilinkService.computeLinkSegments(wikilinks);
+    // The text each segment shows. A wikilink that shows nothing, such as `[[]]`, is not a link:
+    // it stays as the text it is.
+    const shown = wikilinkService.computeLinkSegments(wikilinks)
+        .map(segment => ({ segment, displayText: stripBrackets(fullText.substring(segment.startOffset, segment.endOffset)) }))
+        .filter(part => part.displayText.length > 0);
+    if (shown.length === 0) return false;
 
-    for (const segment of segments) {
-        const segmentText = fullText.substring(segment.startOffset, segment.endOffset);
-        const displayText = stripBrackets(segmentText);
-        const href = resolver(segment.wikilink.pageFileName, state.env ?? {});
+    // In silent mode markdown-it is skipping over a token (inside a link label, say) and wants
+    // no tokens, but the rule must still move past what it matched: returning true with the
+    // position unchanged makes markdown-it throw.
+    if (!silent) {
+        for (const { segment, displayText } of shown) {
+            const href = resolver(segment.wikilink.pageFileName, state.env ?? {});
 
-        if (displayText.length > 0) {
             const linkOpen = state.push('link_open', 'a', 1);
             linkOpen.attrs = [['href', href], ['class', 'wikilink']];
             linkOpen.markup = '[[';
@@ -99,6 +102,14 @@ function wikilinkInlineRule(
 }
 
 /**
+ * What earlier scans of one source text found: for each `[[` a scan passed, where it closes, or
+ * -1 when it never does. A scan that meets a `[[` it knows jumps to its end, so a text of many
+ * unclosed `[[` is read once and not once for each of them. Kept for the last text only, by the
+ * end position the scan was given (markdown-it narrows it while it reads a link's label).
+ */
+let scanned: { src: string; closes: Map<number, Map<number, number>> } | undefined;
+
+/**
  * Scan forward from an opening `[[` to find the matching `]]` at the same
  * nesting depth. Handles nested `[[...]]` pairs correctly.
  *
@@ -108,16 +119,36 @@ function wikilinkInlineRule(
  * @returns Position of the last `]` of the closing `]]`, or -1 if not found
  */
 function findOutermostClose(src: string, pos: number, max: number): number {
-    let depth = 0;
+    if (scanned?.src !== src) {
+        scanned = { src, closes: new Map() };
+    }
+    let closes = scanned.closes.get(max);
+    if (!closes) {
+        closes = new Map();
+        scanned.closes.set(max, closes);
+    }
+    const known = closes.get(pos);
+    if (known !== undefined) return known;
+
+    // The `[[` still open, innermost last
+    const open: number[] = [];
     let i = pos;
 
     while (i < max) {
         if (i + 1 < max && src.charCodeAt(i) === 0x5B && src.charCodeAt(i + 1) === 0x5B) {
-            depth++;
+            const close = closes.get(i);
+            if (close === -1) {
+                break; // This one never closes, so neither does anything opened before it
+            }
+            if (close !== undefined) {
+                i = close + 1;
+                continue;
+            }
+            open.push(i);
             i += 2;
         } else if (i + 1 < max && src.charCodeAt(i) === 0x5D && src.charCodeAt(i + 1) === 0x5D) {
-            depth--;
-            if (depth === 0) {
+            closes.set(open.pop()!, i + 1);
+            if (open.length === 0) {
                 return i + 1; // Position of the last ]
             }
             i += 2;
@@ -126,6 +157,9 @@ function findOutermostClose(src: string, pos: number, max: number): number {
         }
     }
 
+    for (const start of open) {
+        closes.set(start, -1);
+    }
     return -1;
 }
 
