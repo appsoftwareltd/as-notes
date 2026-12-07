@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ColorThemeKind } from 'vscode';
+import { randomBytes } from 'crypto';
 import type { PendingRender, RenderResponse } from './types';
 import { MERMAID_CONSTANTS } from './constants';
 import { createErrorSvg } from './error-handler';
@@ -16,6 +17,8 @@ export class MermaidWebviewManager {
   private renderRequestCounter = 0;
   private messageHandlerDisposable: vscode.Disposable | undefined;
   private initTimeoutId: NodeJS.Timeout | undefined;
+  /** The view was opened to have its webview made. */
+  private webviewRequested = false;
   private _extensionContext: vscode.ExtensionContext | undefined;
 
   constructor() {
@@ -47,9 +50,23 @@ export class MermaidWebviewManager {
       )
     );
 
-    // Open the mermaid view briefly to initialize it, then switch back
+    // The view is not opened here. VS Code makes a view's webview only when the view is shown,
+    // so it has to be opened once to draw diagrams, but opening it takes the sidebar from
+    // whatever the person had there. That is done when the first diagram is to be drawn
+    // (`waitForWebview`), and never for a workspace that has none.
+  }
+
+  /**
+   * Open the Mermaid view so that VS Code makes its webview, once. Nothing to do when the
+   * webview is there already (the person opened the AS Notes sidebar) or was asked for.
+   */
+  private ensureWebview(): void {
+    if (this.webviewView || this.webviewRequested) {
+      return;
+    }
+    this.webviewRequested = true;
     // Focus the view so VS Code calls resolveWebviewView() (hidden views are not resolved by opening the container only)
-    void this.ensureWebviewThenSwitchBack();
+    this.ensureWebviewThenSwitchBack();
   }
 
   /**
@@ -112,10 +129,23 @@ export class MermaidWebviewManager {
       vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'mermaid.js')
     );
 
+    // The page may load the bundled Mermaid and this one script, style itself, and show
+    // pictures given as data. Nothing else: a diagram is text from a note, and Mermaid lets
+    // it carry CSS (`themeCSS` in an init directive), which without a policy can make the
+    // view fetch any address.
+    const nonce = randomBytes(16).toString('hex');
+    const csp = [
+      `default-src 'none'`,
+      `img-src data:`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}' ${webview.cspSource}`,
+    ].join('; ');
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${csp}">
   <style>
     body {
       margin: 0;
@@ -147,7 +177,7 @@ export class MermaidWebviewManager {
     <span>Rendering engine active - renders Mermaid diagrams in the editor</span>
   </div>
   <div id="renderContainer" class="hidden"></div>
-  <script type="module">
+  <script type="module" nonce="${nonce}">
     import mermaid from '${mermaidScriptUri}';
     
     const vscode = acquireVsCodeApi();
@@ -385,9 +415,10 @@ export class MermaidWebviewManager {
   }
 
   /**
-   * Wait for webview to be loaded
+   * Wait for the webview, opening its view the first time (see `ensureWebview`).
    */
   async waitForWebview(): Promise<void> {
+    this.ensureWebview();
     await this.webviewLoaded;
     if (!this.webviewView) {
       throw new Error('Failed to create mermaid webview');
