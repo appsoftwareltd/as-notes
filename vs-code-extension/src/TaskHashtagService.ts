@@ -4,265 +4,113 @@ import * as vscode from 'vscode';
 export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * Matches the task checkbox prefix and any leading hashtag tokens that follow it.
- * - Group 1: checkbox prefix, e.g. `- [ ] ` or `  - [x] `
- * - Group 2: zero or more existing `#WORD ` hashtag tokens, e.g. `#P1 #D-2026-03-11 `
- *
- * Insert position = group1.length + group2.length — lands after all existing hashtags.
+ * A task line: indent, `-` or `*`, the checkbox, then whitespace or the end of the line.
+ * The same shape `IndexService` reads as a task.
  */
-const TASK_PREFIX_RE = /^(\s*-\s+\[[ xX]\]\s+)((?:#\S+\s+)*)/;
-
-/** Matches a priority hashtag token (e.g. `#P1`, `#P23`). */
-const PRIORITY_TAG_RE = /^#P\d+$/;
-
-/** Finds an existing priority hashtag token anywhere on a line. */
-const EXISTING_PRIORITY_RE = /#P\d+/;
-
-/** Finds `#W` as a complete token (not followed by a non-space char). */
-const EXISTING_WAITING_RE = /#W(?!\S)/;
-
-/** Matches if the incoming tag is a due-date tag (`#D-…`). */
-const DUE_DATE_TAG_PREFIX_RE = /^#D-/;
-
-/** Finds an existing due-date token on a line. */
-const EXISTING_DUE_DATE_RE = /#D-\d{4}-\d{2}-\d{2}/;
-
-/** Matches if the incoming tag is a completion-date tag (`#C-…`). */
-const COMPLETION_DATE_TAG_PREFIX_RE = /^#C-/;
-
-/** Finds an existing completion-date token on a line. */
-const EXISTING_COMPLETION_DATE_RE = /#C-\d{4}-\d{2}-\d{2}/;
+const TASK_LINE_RE = /^(\s*[-*]\s+\[[ xX]\])(?:\s+|$)/;
 
 /**
- * Matches the checkbox prefix plus all leading hashtag tokens, with or without
- * a trailing space. Used to find where the hashtag block ends in a normalized line.
+ * One task tag at the start of the text: `#P1` to `#P3`, `#W`, `#D-YYYY-MM-DD` or
+ * `#C-YYYY-MM-DD`, as a whole token. The same rule as `IndexService.parseTaskMeta`, which
+ * decides what the Tasks view shows: the two must agree, or a command would change text the
+ * index does not read as a tag (`doc#P2`, `#P1234`), or miss a tag it does.
  */
-const HASHTAG_BLOCK_END_RE = /^(\s*-\s+\[[ xX]\](?:\s+#\S+)*)/
+const LEADING_TAG_RE = /^(#P[123]|#W|#D-\d{4}-\d{2}-\d{2}|#C-\d{4}-\d{2}-\d{2})(?:\s+|$)/;
 
-/**
- * Normalize spacing within a task line so there is exactly one space between
- * the checkbox marker, each hashtag token, and the remaining task text.
- * Non-task lines (no `TASK_PREFIX_RE` match) are returned unchanged.
- */
-function normalizeTaskLine(line: string): string {
-    const m = /^(\s*-\s+\[[ xX]\])\s+((?:#\S+\s*)*)(.*)$/.exec(line);
-    if (!m) { return line; }
-    const checkbox = m[1];
-    const tags = m[2].trim().split(/\s+/).filter(t => t.length > 0);
-    const text = m[3];
-    const parts: string[] = [checkbox];
-    if (tags.length > 0) { parts.push(tags.join(' ')); }
-    if (text) { parts.push(text); }
-    return parts.join(' ');
+/** The kind of a task tag: tags of one kind replace each other. Undefined for any other tag. */
+function tagKind(tag: string): 'priority' | 'waiting' | 'due' | 'completion' | undefined {
+    if (/^#P[123]$/.test(tag)) { return 'priority'; }
+    if (tag === '#W') { return 'waiting'; }
+    if (/^#D-/.test(tag)) { return 'due'; }
+    if (/^#C-/.test(tag)) { return 'completion'; }
+    return undefined;
+}
+
+export interface TaggedTaskLine {
+    /** The line after the tag was applied. */
+    line: string;
+    /** Where the task's own text starts in `line`, after the checkbox and the tags. */
+    textStart: number;
+    /** Where it started in the line as it was. */
+    oldTextStart: number;
 }
 
 /**
- * Insert `tag + ' '` after any existing leading hashtags on each cursor's task line.
- * If the line is not a task line, inserts at the cursor position instead.
+ * Apply a task tag to a task line, or return undefined for a line that is not a task.
  *
- * Special cases:
- * - Priority tags (`#P\d+`): same priority issued again → **removed**; different priority → **replaced**.
- * - `#W`: issued again when already present → **removed**.
- * - `#D-YYYY-MM-DD`: any existing `#D-*` tag is **replaced** with the new date.
- * - `#C-YYYY-MM-DD`: any existing `#C-*` tag is **replaced** with the new date.
+ * Only the block of tags right after the checkbox is read or changed. The rest of the line
+ * is the task's text and stays as it is, also where it looks like a tag.
  *
- * After the edit the line spacing is normalised (exactly one space between tokens).
- * The cursor is restored to its original position; if that position falls inside
- * the leading hashtag block it is moved to the end of the line instead.
+ * - A priority (`#P1` to `#P3`): the same priority again is **removed**, another **replaces** it.
+ * - `#W`: **removed** when it is there, added when it is not.
+ * - `#D-YYYY-MM-DD`, `#C-YYYY-MM-DD`: **replaces** a date of the same kind, or is added.
+ * - Any other tag is added after the block.
+ *
+ * The checkbox, the tags and the text end up one space apart.
+ */
+export function applyTagToTaskLine(lineText: string, tag: string): TaggedTaskLine | undefined {
+    const task = TASK_LINE_RE.exec(lineText);
+    if (!task) { return undefined; }
+    const checkbox = task[1];
+
+    let rest = lineText.slice(task[0].length);
+    const tags: string[] = [];
+    let found: RegExpExecArray | null;
+    while ((found = LEADING_TAG_RE.exec(rest)) !== null) {
+        tags.push(found[1]);
+        rest = rest.slice(found[0].length);
+    }
+    const oldTextStart = lineText.length - rest.length;
+
+    const kind = tagKind(tag);
+    const first = kind ? tags.findIndex(t => tagKind(t) === kind) : -1;
+    // The index reads the first tag of a kind: that one decides whether this is a removal.
+    const remove = first !== -1 && (kind === 'priority' || kind === 'waiting') && tags[first] === tag;
+    const kept = kind ? tags.filter(t => tagKind(t) !== kind) : tags;
+    if (!remove) {
+        // In place of the tag it replaces, else at the end of the block.
+        const keptBefore = first === -1 ? kept.length : tags.slice(0, first).filter(t => tagKind(t) !== kind).length;
+        kept.splice(keptBefore, 0, tag);
+    }
+
+    const head = [checkbox, ...kept].join(' ');
+    const line = rest ? `${head} ${rest}` : head;
+    return { line, textStart: rest ? head.length + 1 : head.length, oldTextStart };
+}
+
+/**
+ * Apply `tag` to each cursor's task line (see `applyTagToTaskLine`).
+ * If the line is not a task line, inserts `tag + ' '` at the cursor position instead.
+ *
+ * The cursor is restored to its original position in the task's text; if it was in the
+ * checkbox or the tags it is moved to the end of the line instead.
  */
 export async function insertTagAtTaskStart(editor: vscode.TextEditor, tag: string): Promise<void> {
-    const isPriority = PRIORITY_TAG_RE.test(tag);
-
-    // Pre-compute operations for each cursor
     const ops = editor.selections.map(sel => {
         const lineText = editor.document.lineAt(sel.active.line).text;
-        const match = TASK_PREFIX_RE.exec(lineText);
-
-        // ── Priority ──────────────────────────────────────────────────────
-        if (isPriority && match) {
-            const existingMatch = EXISTING_PRIORITY_RE.exec(lineText);
-            if (existingMatch) {
-                if (existingMatch[0] === tag) {
-                    // Same priority — REMOVE (plus one trailing space if present)
-                    const removeStart = existingMatch.index;
-                    const trailingSpace = lineText[removeStart + existingMatch[0].length] === ' ' ? 1 : 0;
-                    return {
-                        line: sel.active.line, mode: 'remove' as const,
-                        removeStart, removeLen: existingMatch[0].length + trailingSpace,
-                        origCol: sel.active.character, lineText,
-                    };
-                } else {
-                    // Different priority — REPLACE
-                    return {
-                        line: sel.active.line, mode: 'replace' as const,
-                        replaceStart: existingMatch.index,
-                        replaceEnd: existingMatch.index + existingMatch[0].length,
-                        newText: tag, origCol: sel.active.character, lineText,
-                    };
-                }
-            }
-        }
-
-        // ── Waiting ───────────────────────────────────────────────────────
-        if (tag === '#W' && match) {
-            const existingMatch = EXISTING_WAITING_RE.exec(lineText);
-            if (existingMatch) {
-                // #W already present — REMOVE
-                const removeStart = existingMatch.index;
-                const trailingSpace = lineText[removeStart + existingMatch[0].length] === ' ' ? 1 : 0;
-                return {
-                    line: sel.active.line, mode: 'remove' as const,
-                    removeStart, removeLen: existingMatch[0].length + trailingSpace,
-                    origCol: sel.active.character, lineText,
-                };
-            }
-        }
-
-        // ── Due date: replace if any #D-* exists ──────────────────────────
-        if (DUE_DATE_TAG_PREFIX_RE.test(tag) && match) {
-            const existingMatch = EXISTING_DUE_DATE_RE.exec(lineText);
-            if (existingMatch) {
-                return {
-                    line: sel.active.line, mode: 'replace' as const,
-                    replaceStart: existingMatch.index,
-                    replaceEnd: existingMatch.index + existingMatch[0].length,
-                    newText: tag, origCol: sel.active.character, lineText,
-                };
-            }
-        }
-
-        // ── Completion date: replace if any #C-* exists ───────────────────
-        if (COMPLETION_DATE_TAG_PREFIX_RE.test(tag) && match) {
-            const existingMatch = EXISTING_COMPLETION_DATE_RE.exec(lineText);
-            if (existingMatch) {
-                return {
-                    line: sel.active.line, mode: 'replace' as const,
-                    replaceStart: existingMatch.index,
-                    replaceEnd: existingMatch.index + existingMatch[0].length,
-                    newText: tag, origCol: sel.active.character, lineText,
-                };
-            }
-        }
-
-        // ── Default: insert after checkbox prefix + any existing leading hashtags
-        const insertCol = match ? match[1].length + match[2].length : sel.active.character;
-        return {
-            line: sel.active.line,
-            mode: 'insert' as const,
-            insertCol,
-            insertText: tag + ' ',
-            origCol: sel.active.character, lineText,
-        };
-    });
-
-    // Pre-compute raw post-edit and normalized line for each op.
-    // This is used both to drive a full-line replacement (ensuring clean spacing)
-    // and to compute correct cursor positions after the edit.
-    const postEdits = ops.map(op => {
-        let rawPostEdit: string;
-        if (op.mode === 'insert') {
-            rawPostEdit = op.lineText.slice(0, op.insertCol) + op.insertText + op.lineText.slice(op.insertCol);
-        } else if (op.mode === 'replace') {
-            rawPostEdit = op.lineText.slice(0, op.replaceStart) + op.newText + op.lineText.slice(op.replaceEnd);
-        } else {
-            rawPostEdit = op.lineText.slice(0, op.removeStart) + op.lineText.slice(op.removeStart + op.removeLen);
-        }
-        const isTaskLine = TASK_PREFIX_RE.test(op.lineText);
-        const normalizedLine = isTaskLine ? normalizeTaskLine(rawPostEdit) : rawPostEdit;
-        return { rawPostEdit, normalizedLine, isTaskLine };
+        return { line: sel.active.line, origCol: sel.active.character, lineText, tagged: applyTagToTaskLine(lineText, tag) };
     });
 
     await editor.edit((editBuilder) => {
-        for (let i = 0; i < ops.length; i++) {
-            const op = ops[i];
-            const { normalizedLine, isTaskLine } = postEdits[i];
-            if (isTaskLine) {
-                // Replace the entire line with normalized content (ensures single spacing)
-                editBuilder.replace(editor.document.lineAt(op.line).range, normalizedLine);
+        for (const op of ops) {
+            if (op.tagged) {
+                editBuilder.replace(editor.document.lineAt(op.line).range, op.tagged.line);
             } else {
-                // Non-task line: use the targeted insert/replace/remove
-                if (op.mode === 'replace') {
-                    editBuilder.replace(
-                        new vscode.Range(
-                            new vscode.Position(op.line, op.replaceStart),
-                            new vscode.Position(op.line, op.replaceEnd),
-                        ),
-                        op.newText,
-                    );
-                } else if (op.mode === 'remove') {
-                    editBuilder.delete(
-                        new vscode.Range(
-                            new vscode.Position(op.line, op.removeStart),
-                            new vscode.Position(op.line, op.removeStart + op.removeLen),
-                        ),
-                    );
-                } else {
-                    editBuilder.insert(new vscode.Position(op.line, op.insertCol), op.insertText);
-                }
+                editBuilder.insert(new vscode.Position(op.line, op.origCol), tag + ' ');
             }
         }
     });
 
-    // Restore cursors to their original text positions, adjusted for the edit.
-    editor.selections = ops.map((op, i) => {
-        const { normalizedLine, isTaskLine } = postEdits[i];
-
-        if (!isTaskLine) {
-            // Non-task line: delta-based cursor restoration
-            let restoredCol: number;
-            if (op.mode === 'replace') {
-                const delta = op.newText.length - (op.replaceEnd - op.replaceStart);
-                if (op.origCol <= op.replaceStart) {
-                    restoredCol = op.origCol;
-                } else if (op.origCol <= op.replaceEnd) {
-                    restoredCol = op.replaceStart;
-                } else {
-                    restoredCol = op.origCol + delta;
-                }
-            } else if (op.mode === 'remove') {
-                if (op.origCol <= op.removeStart) {
-                    restoredCol = op.origCol;
-                } else if (op.origCol < op.removeStart + op.removeLen) {
-                    restoredCol = op.removeStart;
-                } else {
-                    restoredCol = op.origCol - op.removeLen;
-                }
-            } else {
-                const insertLen = op.insertText.length;
-                restoredCol = op.insertCol <= op.origCol
-                    ? op.origCol + insertLen
-                    : op.origCol;
-            }
-            const pos = new vscode.Position(op.line, restoredCol);
-            return new vscode.Selection(pos, pos);
+    editor.selections = ops.map((op) => {
+        let col: number;
+        if (!op.tagged) {
+            col = op.origCol + tag.length + 1;
+        } else if (op.origCol < op.tagged.oldTextStart) {
+            col = op.tagged.line.length;
+        } else {
+            col = Math.min(op.tagged.textStart + (op.origCol - op.tagged.oldTextStart), op.tagged.line.length);
         }
-
-        // Task line: compute cursor directly on the normalized (final) line.
-        // Find where the hashtag block ends in both the original and normalized lines.
-        const origBlockMatch = HASHTAG_BLOCK_END_RE.exec(op.lineText);
-        const origBlockEnd = origBlockMatch ? origBlockMatch[1].length : 0;
-        const normBlockMatch = HASHTAG_BLOCK_END_RE.exec(normalizedLine);
-        const normBlockEnd = normBlockMatch ? normBlockMatch[1].length : 0;
-
-        // Minimum cursor position: after all hashtags + one space (start of text region)
-        const minCursorCol = normBlockEnd < normalizedLine.length
-            ? normBlockEnd + 1  // skip the space after last hashtag
-            : normalizedLine.length;
-
-        // If cursor was in the hashtag/prefix region, move to end of line
-        if (op.origCol <= origBlockEnd) {
-            const pos = new vscode.Position(op.line, normalizedLine.length);
-            return new vscode.Selection(pos, pos);
-        }
-
-        // Cursor was in the text region — preserve offset from the start of text
-        const origTextStart = origBlockEnd < op.lineText.length
-            ? origBlockEnd + 1  // skip the space after last hashtag in original
-            : origBlockEnd;
-        const textOffset = op.origCol - origTextStart;
-        const restoredCol = Math.min(minCursorCol + textOffset, normalizedLine.length);
-
-        const pos = new vscode.Position(op.line, restoredCol);
+        const pos = new vscode.Position(op.line, col);
         return new vscode.Selection(pos, pos);
     });
 }
