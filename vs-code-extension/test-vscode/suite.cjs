@@ -155,6 +155,65 @@ tests.push(
     }],
 );
 
+// Following a link to a note the index does not hold once wrote an empty file over it
+tests.push(
+    ['following a link to a note the index does not hold opens it, with its text', async () => {
+        // New pages are made in the notes folder (as-notes.notesFolder, "notes"). An encrypted
+        // note there is never indexed, so the link finds no page and goes to make one.
+        const kept = path.join(notes, 'notes', 'Kept.enc.md');
+        const text = 'Text that must stay as it is.\n';
+        fs.mkdirSync(path.dirname(kept), { recursive: true });
+        fs.writeFileSync(kept, text);
+        fs.mkdirSync(path.join(notes, 'Day notes'), { recursive: true });
+        fs.writeFileSync(path.join(notes, 'Day notes', 'Day.md'), 'See [[Kept.enc]] for the rest.\n');
+        const doc = await vscode.workspace.openTextDocument(uri('Day notes/Day.md'));
+        const editor = await vscode.window.showTextDocument(doc);
+        editor.selection = new vscode.Selection(0, 8, 0, 8);
+        await vscode.commands.executeCommand('as-notes.navigateToPage');
+        await until('the linked note to open', () => vscode.window.activeTextEditor?.document.uri.fsPath === kept);
+        assert.equal(fs.readFileSync(kept, 'utf8'), text, 'its text is unchanged on disk');
+        assert.equal(vscode.window.activeTextEditor.document.getText(), text, 'and in the editor');
+        assert.ok(!fs.existsSync(path.join(notes, 'Day notes', 'Kept.enc.md')), 'no second note was made beside the note with the link');
+    }],
+    ['following a link to a page that does not exist creates it', async () => {
+        const doc = await vscode.workspace.openTextDocument(uri('Day notes/Day.md'));
+        const editor = await vscode.window.showTextDocument(doc);
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, new vscode.Position(1, 0), 'And [[Brand new page]].\n');
+        await vscode.workspace.applyEdit(edit);
+        editor.selection = new vscode.Selection(1, 8, 1, 8);
+        await vscode.commands.executeCommand('as-notes.navigateToPage');
+        await until('the new page to open', () => vscode.window.activeTextEditor?.document.uri.fsPath.endsWith('Brand new page.md'));
+        assert.ok(fs.existsSync(vscode.window.activeTextEditor.document.uri.fsPath), 'the new page is on disk');
+        await vscode.window.showTextDocument(doc);
+        await vscode.commands.executeCommand('workbench.action.files.save');
+    }],
+);
+
+// Publishing starts the converter as a task. Nothing else runs that for real: the unit tests
+// check how the task is built, not that VS Code starts it.
+tests.push(
+    ['publishes a site from a saved config, from folders a shell would misread', async () => {
+        const input = path.join(notes, 'R&D (plans)');
+        fs.mkdirSync(input);
+        fs.writeFileSync(path.join(input, 'Published page.md'), '---\npublic: true\n---\n# Published page\n\nWritten by the smoke test.\n');
+        fs.writeFileSync(path.join(input, 'Private page.md'), '---\npublic: false\n---\n# Private page\n\nNot for the site.\n');
+        const output = path.join(notes, 'site out');
+        fs.writeFileSync(path.join(notes, 'asnotes-publish.json'), JSON.stringify({ inputDir: './R&D (plans)', outputDir: './site out' }));
+
+        // The command asks which config to publish: take the first, which is the only one
+        const asked = vscode.commands.executeCommand('as-notes.publishToHtml');
+        await until('the published site', async () => {
+            await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+            return fs.existsSync(path.join(output, 'published-page.html'));
+        }, 30000);
+        await asked;
+        assert.ok(fs.existsSync(path.join(output, 'index.html')), 'the home page is written');
+        assert.ok(!fs.readdirSync(output).some((name) => name.includes('private')), 'the private page is not published');
+        assert.ok(fs.existsSync(path.join(input, 'Private page.md')), 'the notes are untouched');
+    }],
+);
+
 exports.run = async function run() {
     const results = [];
     for (const [name, test] of tests) {
