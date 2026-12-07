@@ -383,12 +383,12 @@ export class FrontMatterService {
 
     /**
      * The text of a scalar value: the inside of a pair of quotes (a comment may follow the
-     * closing quote), or the value as it is written. A quote without its pair is part of the
+     * closing quote, after a space, as YAML has it), or the value as it is written. A quote without its pair is part of the
      * text: `Why I said "no"` keeps both of its quotes.
      */
     private unquote(value: string): string {
         const quoted = this.readQuoted(value);
-        return quoted && /^\s*(#.*)?$/.test(quoted.rest) ? quoted.text : value;
+        return quoted && /^\s*$|^\s+#/.test(quoted.rest) ? quoted.text : value;
     }
 
     /** A plain (unquoted) value without the `# comment` that follows it. */
