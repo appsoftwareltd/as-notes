@@ -160,3 +160,37 @@ describe('TaskTagPlugin', () => {
         });
     });
 });
+
+describe('TaskTagPlugin: the text of a task is text', () => {
+    it('escapes what follows the checkbox as it would in a plain list item', () => {
+        expect(render('- [ ] Show the &lt;script&gt;alert(1)&lt;/script&gt; tag in the docs')).toBe(
+            '<ul class="task-list">\n<li class="task-list-item"><input type="checkbox" disabled> Show the &lt;script&gt;alert(1)&lt;/script&gt; tag in the docs</li>\n</ul>\n',
+        );
+        expect(render('- [x] Escape \\<b\\>bold\\</b\\> and 1 < 2 && 3 > 2')).toContain('Escape &lt;b&gt;bold&lt;/b&gt; and 1 &lt; 2 &amp;&amp; 3 &gt; 2');
+    });
+
+    it('escapes what follows the badges', () => {
+        expect(render('- [ ] #P1 #W Compare a &lt; b')).toContain('<span class="task-tag waiting">Waiting</span> Compare a &lt; b</li>');
+    });
+
+    it('keeps the markdown of the task: emphasis, code and links', () => {
+        expect(render('- [ ] Read *this* and `that` at <https://example.com>')).toContain(
+            '<input type="checkbox" disabled> Read <em>this</em> and <code>that</code> at <a href="https://example.com">https://example.com</a></li>',
+        );
+    });
+
+    it('makes one checkbox for an item, at its start', () => {
+        expect(render('- [ ] one\n  [x] two').match(/<input/g)).toHaveLength(1);
+        expect(render('- *note* [ ] later').match(/<input/g)).toBeNull();
+    });
+
+    it('leaves a paragraph that starts with brackets as text', () => {
+        expect(render('[ ] not a task, only a paragraph')).toBe('<p>[ ] not a task, only a paragraph</p>\n');
+        expect(render('- item\n\n  [x] a second paragraph of the item')).not.toContain('<input');
+    });
+
+    it('makes a checkbox in an item of a loose list and of a numbered list', () => {
+        expect(render('- [ ] one\n\n- [x] two').match(/<input/g)).toHaveLength(2);
+        expect(render('1. [ ] one').match(/<input/g)).toHaveLength(1);
+    });
+});

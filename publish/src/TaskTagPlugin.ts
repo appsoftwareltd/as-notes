@@ -5,7 +5,8 @@
  * 2. Transforms leading hashtags into styled badge spans
  *
  * Only transforms content within task list items (lines matching `- [ ]` or `- [x]`).
- * Tags embedded mid-sentence are left as-is.
+ * Tags embedded mid-sentence are left as-is, and the text of the task is escaped like any
+ * other text.
  *
  * Recognised tags:
  *   #P1, #P2, #P3  → Priority 1/2/3
@@ -33,11 +34,19 @@ function tagToHtml(fullMatch: string, p: string | undefined, d: string | undefin
     return fullMatch;
 }
 
-function transformTaskTags(content: string): string {
+/**
+ * Split the text of a task into the HTML that replaces its checkbox and leading tags, and the
+ * text after them. Null when the text does not start with a checkbox.
+ *
+ * Only the checkbox and the badges are HTML. The rest stays text for markdown-it to escape:
+ * by this point it has decoded entities and backslash escapes, so `&lt;script&gt;` in the
+ * source is `<script>` here, and writing it out as HTML would run it.
+ */
+function splitTask(content: string): { html: string; text: string } | null {
     // Must start with a checkbox pattern (markdown-it strips the `- ` list prefix
     // into list_item tokens, so the inline content starts with `[ ] ` or `[x] `)
     const cbMatch = content.match(TASK_CHECKBOX_RE);
-    if (!cbMatch) { return content; }
+    if (!cbMatch) { return null; }
 
     // Replace checkbox text with HTML input element
     const isChecked = cbMatch[1] !== ' ';
@@ -45,9 +54,8 @@ function transformTaskTags(content: string): string {
         ? '<input type="checkbox" checked disabled> '
         : '<input type="checkbox" disabled> ';
 
-    let pos = cbMatch[0].length;
     const parts: string[] = [checkboxHtml];
-    let rest = content.slice(pos);
+    let rest = content.slice(cbMatch[0].length);
 
     let m: RegExpMatchArray | null;
     while ((m = rest.match(TAG_RE)) !== null) {
@@ -59,8 +67,7 @@ function transformTaskTags(content: string): string {
         rest = rest.slice(m[0].length);
     }
 
-    parts.push(rest);
-    return parts.join('');
+    return { html: parts.join(''), text: rest };
 }
 
 export function taskTagPlugin(md: any): void {
@@ -71,30 +78,21 @@ export function taskTagPlugin(md: any): void {
             const token = tokens[i];
             if (token.type !== 'inline' || !token.children) { continue; }
 
-            // Check if this inline token contains a task checkbox
-            const firstTextChild = token.children.find((c: any) => c.type === 'text');
-            if (!firstTextChild || !TASK_CHECKBOX_RE.test(firstTextChild.content)) { continue; }
+            // Only the paragraph a list item starts with is a task: `[ ] text` in a paragraph
+            // of its own is text
+            if (tokens[i - 1]?.type !== 'paragraph_open' || tokens[i - 2]?.type !== 'list_item_open') { continue; }
 
-            // Transform the text content (checkbox + tags)
-            const newChildren: any[] = [];
-            for (const child of token.children) {
-                if (child.type !== 'text') {
-                    newChildren.push(child);
-                    continue;
-                }
+            // Check if this inline token starts with a task checkbox
+            const first = token.children[0];
+            if (!first || first.type !== 'text') { continue; }
+            const task = splitTask(first.content);
+            if (!task) { continue; }
 
-                const transformed = transformTaskTags(child.content);
-                if (transformed === child.content) {
-                    newChildren.push(child);
-                    continue;
-                }
-
-                const htmlToken = new state.Token('html_inline', '', 0);
-                htmlToken.content = transformed;
-                newChildren.push(htmlToken);
-            }
-
-            token.children = newChildren;
+            // The checkbox and badges become HTML; what follows them stays a text token
+            const htmlToken = new state.Token('html_inline', '', 0);
+            htmlToken.content = task.html;
+            first.content = task.text;
+            token.children = [htmlToken, ...(task.text ? [first] : []), ...token.children.slice(1)];
 
             // Walk backwards to find the parent list_item_open and bullet_list_open
             // to add CSS classes
