@@ -4,10 +4,10 @@ import { defineConfig, devices } from '@playwright/test';
  * Site tests: the docs and the blog published by this checkout's publisher, served as a static
  * host would, crawled in Chromium (or Firefox with E2E_BROWSER=firefox).
  *
- *   npm run build && npm run test:site
+ *   npm run test:site
  *
- * test-site/build-sites.mjs publishes both into test-site/out/ first (a first-time cost with a
- * timeout of its own). Docs on port 5292, blog on 5293, never reused.
+ * The publisher is built, then test-site/build-sites.mjs publishes both into test-site/out/ (a
+ * first-time cost with a timeout of its own). Docs on port 5292, blog on 5293, never reused.
  */
 const BROWSER = process.env.E2E_BROWSER === 'firefox' ? 'firefox' : 'chromium';
 const suffix = BROWSER === 'firefox' ? '-firefox' : '';
@@ -27,7 +27,8 @@ export default defineConfig({
     ],
     webServer: [
         {
-            command: 'node test-site/build-sites.mjs && node test-site/serve.mjs test-site/out/docs 5292',
+            // Build the publisher first, so the sites are published by this source and not an earlier build
+            command: 'node build.mjs && node test-site/build-sites.mjs && node test-site/serve.mjs test-site/out/docs 5292',
             url: 'http://127.0.0.1:5292/__health',
             reuseExistingServer: false,
             timeout: 120_000,
