@@ -48,9 +48,17 @@ public: true
 
 Pass `--default-public` (or set `defaultPublic: true` in the config) to invert this -- all pages are published unless they have `public: false`.
 
+`public` and `draft` are read in every way YAML writes true and false: `true`, `yes`, `on` and `false`, `no`, `off`, in any case, in quotes, and with a comment after the value (`public: false # keep private`).
+
+If the converter cannot read a page's `public` or `draft`, it stops before it writes anything and names the page and the line. This happens for a value such as `public: maybe`, a key indented under another key, and front matter that does not start on line 1 or has no closing `---`. A page is never published because its setting could not be read.
+
+### Pages With the Same Name
+
+A wikilink names a page by its file name, so two files of the same name in different folders share one link. Each file is published or left out by its own front matter. `[[Notes]]` leads to the first public one in the order of their paths, the others get a file name with a hash after it (`notes-1a2b3c4d.html`), and the log says which is which.
+
 ### Encrypted Files
 
-Files ending in `.enc.md` are always excluded. This is a hardcoded safety measure.
+Files ending in `.enc.md` are always excluded, in the static directory too. This is a hardcoded safety measure.
 
 ### Drafts
 
@@ -58,15 +66,27 @@ Pages with `draft: true` are excluded. Include them with `--include-drafts` for 
 
 ### Excluding Directories
 
-`templates` and `node_modules` are excluded by default. Add more with `--exclude`:
+`templates` and `node_modules` are excluded by default, and so is every directory whose name starts with a dot, such as `.trash`, `.obsidian` and `.git`. Add more with `--exclude`:
 
 ```bash
 asnotes-publish --config ./asnotes-publish.json --exclude archive --exclude scratch
 ```
 
+Markdown files are found by their extension in any case (`.md`, `.MD`). A symbolic link to a markdown file is not followed, and the log names each one that was passed over.
+
+### The Output Directory
+
+Publishing replaces the whole output directory, and only after every page has been read, checked and converted. A run that stops with an error leaves the directory as it was.
+
+The converter refuses an output directory that could hold your notes: the input directory itself, a directory that contains it, or an existing directory inside it that holds anything other than a site published before.
+
 ### Dead Links
 
 When a public page links to a non-public page via wikilink, the link renders as a dead link and a warning is logged.
+
+### Missing Pages
+
+A wikilink finds a page by its file name in any case. Spaces, underscores and hyphens count as the same, so `[[2026_03_01]]` finds `2026-03-01.md`. Any other name is a missing page and gets a placeholder: with only `C.md`, `[[C#]]` does not lead to the page `C`.
 
 ## Front Matter
 
@@ -113,7 +133,7 @@ Type `/` in any markdown file in VS Code to quickly toggle front matter fields:
 
 ## Home Page
 
-If your notes include `index.md`, it becomes the home page. If no `index.md` exists among your public pages, one is auto-generated with links to all published pages.
+If your notes include `index.md`, it becomes the home page. If no `index.md` exists among your public pages, one is auto-generated with links to all published pages. `[[index]]` links to the home page in both cases.
 
 ### Blog Index Page
 
@@ -145,7 +165,7 @@ asnotes-publish --config ./asnotes-publish.json --asset ./favicon.ico
 
 Retina image sizing is **enabled by default**. The converter reads each image's intrinsic width and sets a `width` attribute at half that value, so images render crisp on high-DPI displays. A `retina` CSS class is added for `image-rendering: crisp-edges`.
 
-To disable retina globally, set `retina: false` in your config file. To disable for a single page, add `retina: false` to its front matter.
+To disable retina globally, set `retina: false` in your config file or pass `--no-retina`. To disable for a single page, add `retina: false` to its front matter. A page with `retina: true` has it when it is off globally.
 
 You can also mark individual images as retina regardless of the global setting by appending `{.retina}` to the alt text:
 
@@ -281,7 +301,7 @@ By default, the converter generates a sidebar nav listing all public pages. To t
 - [[Wikilinks]]
 ```
 
-The rendered HTML replaces the auto-generated navigation. Wikilinks in `nav.md` resolve normally. The file is not published as a standalone page.
+The rendered HTML replaces the auto-generated navigation. Wikilinks in `nav.md` resolve normally. The file is not published as a standalone page. Only the file at the root is the navigation: a note named `Nav.md` in a subfolder is a page like any other.
 
 ## Static Pages
 
@@ -303,7 +323,7 @@ No front matter is required. Files are output at paths relative to the site root
 
 ### Why Use Static Pages?
 
-Regular published pages require `public: true` front matter (or `--default-public`) and appear in auto-generated navigation and blog indexes. Static pages bypass all of that -- they're always published, never listed in nav, and never included in the blog feed or RSS. Use them for:
+Regular published pages require `public: true` front matter (or `--default-public`) and appear in auto-generated navigation and blog indexes. Static pages bypass all of that -- they're published without front matter, never listed in nav, and never included in the blog feed or RSS. A static page that says `public: false` or `draft: true` is the exception: it is left out, as its front matter asks. Use them for:
 
 - Contact, about, and legal pages
 - Custom landing pages
@@ -345,6 +365,12 @@ description: Contact us for support
 
 This lets you override the page title, choose a different layout, or add an SEO description -- without the page appearing in navigation.
 
+### Paths and Clashes
+
+A static page in a subfolder is published in that subfolder (`static/legal/Privacy.md` becomes `/legal/privacy.html`). Its stylesheets, navigation, images and wikilinks lead from there, with or without a base URL.
+
+A file of the static directory keeps the path it has there. When a note has the same name as a static page at the root (`About.md` and `static/About.md`), the static page is `about.html` and the note gets a file name with a hash after it. `[[About]]` and the navigation lead to the note. A `static/index.md` is the home page, and no index is generated. A static file named like a generated one (`sitemap.xml`, `feed.xml`, `retina.css`, a theme stylesheet) is published in its place. The log has a warning for each of these.
+
 ### Configuration
 
 The static directory name defaults to `static`. To change it, set `staticDir` in your publish config:
@@ -367,8 +393,8 @@ Three filenames have special behaviour in the converter:
 
 | File | Behaviour |
 |---|---|
-| `index.md` | Becomes the home page (`/index.html`). If absent, an index is auto-generated. Matched case-sensitively, so the file must be lowercase `index.md`. |
-| `nav.md` | Rendered as the site navigation sidebar. Not published as a standalone page. |
+| `index.md` | Becomes the home page (`/index.html`). If absent, an index is auto-generated. The name is matched in any case, so `Index.md` is the home page too. |
+| `nav.md` | Rendered as the site navigation sidebar when it is at the root of the input directory. Not published as a standalone page. |
 | `static/` | Directory of standalone pages and files. Always included in output, never in nav or blog feed. |
 
 ## Template Sets
@@ -433,6 +459,8 @@ asnotes-publish --config ./asnotes-publish.json --base-url /docs
 
 Every page gets a table of contents generated from `h2`--`h4` headings, rendered as a collapsible `<details>` element.
 
+Each heading gets an id from its text: lower case, with hyphens between the words, and letters and digits of any script kept (`## Über uns` is `#über-uns`). A second heading with the same text gets `-1` after its id, a third `-2`. A heading with no letter or digit is `section`.
+
 ## Config File
 
 Publish settings are stored in a JSON config file. The VS Code wizard creates this automatically.
@@ -484,6 +512,8 @@ asnotes-publish --config ./asnotes-publish.json
 ```
 
 CLI flags override config values. A minimal CI invocation is just the line above.
+
+The converter stops with a message, and publishes nothing, when the config file has a key that is not a setting or a value of the wrong type (`"defaultPublic": "false"` is a string, not `false`), and when the command line has an option it does not know.
 
 ### Multi-Site Publishing
 
@@ -551,6 +581,8 @@ Options:
   --include-drafts          Include pages with draft: true
   --exclude <dirname>       Exclude a directory (repeatable)
   --static-dir <dirname>    Static pages directory (default: static)
+  --site-title <text>       Site title shown in the header
+  --help                    Show the options
 ```
 
 CLI flags override config file values. Default excluded directories: `templates`, `node_modules`.
@@ -573,6 +605,7 @@ CLI flags override config file values. Default excluded directories: `templates`
 | `stylesheets` | `--stylesheet` (repeatable) |
 | `exclude` | `--exclude` (repeatable) |
 | `staticDir` | `--static-dir` |
+| `siteTitle` | `--site-title` |
 
 ## Deploying
 

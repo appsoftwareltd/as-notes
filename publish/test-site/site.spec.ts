@@ -1,7 +1,8 @@
 /**
  * The published docs and blog, crawled from their home pages. Every page the sites link to
- * must exist, load without page errors, have a title, show no wikilink left unresolved outside
- * code, show every local image, and not scroll sideways on a phone.
+ * must exist, every heading a link names must be there, and every page must load without page
+ * errors, have a title and ids of its own, show no wikilink left unresolved outside code, show
+ * every local image, and not scroll sideways on a phone.
  *
  * Requests that leave the machine (the Mermaid CDN, embeds) are answered with an empty
  * response, so the tests do not depend on the network.
@@ -20,11 +21,22 @@ async function stayLocal(page: Page) {
     await page.context().route((url) => url.hostname !== '127.0.0.1', (route) => route.fulfill({ status: 204, body: '' }));
 }
 
+interface Crawl {
+    /** The pages that exist */
+    pages: string[];
+    /** Links to pages or files that do not exist */
+    broken: string[];
+    /** Links that name a place in a page (`page.html#heading`, `#heading`) the page does not have */
+    brokenAnchors: string[];
+}
+
 /** Every page reachable from the home page through same-site links. */
-async function crawl(page: Page, origin: string): Promise<{ pages: string[]; broken: string[] }> {
+async function crawl(page: Page, origin: string): Promise<Crawl> {
     const seen = new Set<string>(['/']);
     const queue = ['/'];
     const broken: string[] = [];
+    const ids = new Map<string, Set<string>>();
+    const anchors: { from: string; to: string; id: string }[] = [];
     while (queue.length > 0) {
         const path = queue.shift()!;
         const response = await page.request.get(origin + path);
@@ -34,10 +46,12 @@ async function crawl(page: Page, origin: string): Promise<{ pages: string[]; bro
         }
         if (!(response.headers()['content-type'] ?? '').includes('text/html')) continue;
         const html = await response.text();
-        for (const [, href] of html.matchAll(/href="([^"#?]+)[^"]*"/g)) {
+        ids.set(path, new Set([...html.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id!)));
+        for (const [, href, fragment] of html.matchAll(/href="([^"#?]*)(?:\?[^"#]*)?(?:#([^"]*))?"/g)) {
             if (/^(https?:|mailto:|tel:|data:|javascript:)/.test(href!)) continue;
-            const target = new URL(href!, origin + path);
+            const target = new URL(href! || path, origin + path);
             if (target.origin !== origin) continue;
+            if (fragment) anchors.push({ from: path, to: target.pathname, id: decodeURIComponent(fragment) });
             if (!seen.has(target.pathname)) {
                 seen.add(target.pathname);
                 queue.push(target.pathname);
@@ -45,7 +59,11 @@ async function crawl(page: Page, origin: string): Promise<{ pages: string[]; bro
         }
     }
     const missing = new Set(broken.map((b) => b.replace(/ \(\d+\)$/, '')));
-    return { pages: [...seen].filter((p) => (p === '/' || p.endsWith('.html')) && !missing.has(p)), broken };
+    // A link to a heading must name an id of the page it leads to
+    const brokenAnchors = anchors
+        .filter(({ to, id }) => ids.has(to) && !ids.get(to)!.has(id))
+        .map(({ from, to, id }) => `${from}: ${to === from ? '' : to}#${id}`);
+    return { pages: [...seen].filter((p) => (p === '/' || p.endsWith('.html')) && !missing.has(p)), broken, brokenAnchors };
 }
 
 for (const site of SITES) {
@@ -54,6 +72,22 @@ for (const site of SITES) {
             const { pages, broken } = await crawl(page, site.origin);
             expect(pages.length).toBeGreaterThan(3);
             expect(broken).toEqual([]);
+        });
+
+        test('every link to a heading names a heading of the page it leads to', async ({ page }) => {
+            const { brokenAnchors } = await crawl(page, site.origin);
+            expect(brokenAnchors).toEqual([]);
+        });
+
+        test('no page has two elements with the same id', async ({ page }) => {
+            const { pages } = await crawl(page, site.origin);
+            const repeated: string[] = [];
+            for (const path of pages) {
+                const html = await (await page.request.get(site.origin + path)).text();
+                const ids = [...html.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id!);
+                for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) repeated.push(`${path}: #${id}`);
+            }
+            expect(repeated).toEqual([]);
         });
 
         test('every link to a file in this repository on GitHub names one that exists', async ({ page }) => {
