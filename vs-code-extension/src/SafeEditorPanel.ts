@@ -6,18 +6,19 @@
  * panel tracks a dirty flag; closing the tab with unsaved changes prompts to
  * save or discard, and a workspace-close flush persists dirty drafts. The
  * webview only ever receives the single entry on screen (never the whole db),
- * and the live authenticator code is computed in the host and streamed.
+ * and the live authenticator code is computed in the host and streamed. The
+ * authenticator key itself is sent only when the person asks to see it.
  */
 
 import * as vscode from 'vscode';
-import { SafeSessionService } from './SafeSessionService';
+import { SafeSessionService, SafeChangedOnDiskError } from './SafeSessionService';
 import { SafeTreeProvider } from './SafeTreeProvider';
 import { SafeAttachmentService } from './SafeAttachmentService';
 import { copyEphemeral } from './safeClipboard';
 import { basename } from 'path';
 import type * as kdbxweb from 'kdbxweb';
 import {
-    findEntry,
+    findLiveEntry,
     entryAttachment,
     computeTotp,
     normalizeAuthenticatorKey,
@@ -40,7 +41,7 @@ const STANDARD_FIELD_MAP: Record<string, string> = {
 function emptyDraft(): Draft {
     return {
         values: Object.create(null), protectedFields: [], tags: [], icon: 0,
-        expires: false, expiryTime: null, groupUuid: '',
+        expires: false, expiryTime: null, moveToGroup: null,
         addedAttachments: Object.create(null), removedAttachments: [],
     };
 }
@@ -52,6 +53,10 @@ export class SafeEditorPanel {
     private dirty = false;
     /** Counts edits, so a save knows whether the draft changed while it ran. */
     private edits = 0;
+    /** Counts the webview's messages. The webview is told how many an entry it is sent has taken in. */
+    private received = 0;
+    /** Custom fields renamed here, old name to new: the webview may send a value under the old name before it is drawn again. */
+    private readonly renamed = new Map<string, string>();
     private discardOnClose = false;
     private totpTimer: NodeJS.Timeout | undefined;
     private readonly disposables: vscode.Disposable[] = [];
@@ -92,26 +97,59 @@ export class SafeEditorPanel {
         }
     }
 
+    /**
+     * Close the editors of entries that are no longer in the safe: deleted, or moved to the
+     * Recycle Bin, in the tree. Their drafts go with them, so a save cannot bring one back.
+     */
+    static closeDeleted(session: SafeSessionService): void {
+        for (const panel of [...SafeEditorPanel.panels.values()]) {
+            if (!session.isUnlocked || !findLiveEntry(session.db, panel.entryUuid)) {
+                panel.discardOnClose = true;
+                panel.panel.dispose();
+            }
+        }
+    }
+
+    /** Send every open editor its entry again: its group or the groups' names changed in the tree. */
+    static refreshOpen(): void {
+        for (const panel of SafeEditorPanel.panels.values()) {
+            panel.sendEntry();
+        }
+    }
+
     /** Whether any open editor holds changes that are not in the safe yet. */
     static get hasUnsavedDrafts(): boolean {
         return [...SafeEditorPanel.panels.values()].some((panel) => panel.dirty);
     }
 
+    /** Whether the editor of this entry is open with changes that are not in the safe yet. */
+    static hasUnsavedDraft(entryUuid: string): boolean {
+        return SafeEditorPanel.panels.get(entryUuid)?.dirty ?? false;
+    }
+
     /**
-     * Commit any dirty drafts to their entries so a workspace-close flush can
-     * persist them. Returns true if anything was applied. Called on shutdown.
+     * Commit any dirty drafts to their entries so a lock or a workspace-close flush can
+     * persist them. Returns true if anything was applied. A draft that is typed into while it
+     * is applied stays dirty, and is committed again by the lock.
      */
     static async commitDirtyDrafts(session: SafeSessionService): Promise<boolean> {
         let any = false;
-        for (const panel of SafeEditorPanel.panels.values()) {
+        for (const panel of [...SafeEditorPanel.panels.values()]) {
             if (panel.dirty && session.isUnlocked) {
-                const entry = findEntry(session.db, panel.entryUuid);
-                if (entry) {
-                    entry.pushHistory();
-                    await applyDraft(session.db, entry, panel.draft);
-                    panel.dirty = false;
-                    any = true;
+                const entry = findLiveEntry(session.db, panel.entryUuid);
+                if (!entry) {
+                    // Deleted in the tree: there is nothing to commit the draft to
+                    panel.discardOnClose = true;
+                    panel.panel.dispose();
+                    continue;
                 }
+                const edits = panel.edits;
+                entry.pushHistory();
+                await panel.applyDraft(entry);
+                if (panel.edits === edits) {
+                    panel.dirty = false;
+                }
+                any = true;
             }
         }
         return any;
@@ -141,8 +179,9 @@ export class SafeEditorPanel {
         );
     }
 
+    /** The entry being edited, while it is in the safe: not when it was deleted in the tree. */
     private entry(): kdbxweb.KdbxEntry | undefined {
-        return this.session.isUnlocked ? findEntry(this.session.db, this.entryUuid) : undefined;
+        return this.session.isUnlocked ? findLiveEntry(this.session.db, this.entryUuid) : undefined;
     }
 
     private setDirty(): void {
@@ -154,6 +193,8 @@ export class SafeEditorPanel {
     // ── Messaging ─────────────────────────────────────────────────────────────
 
     private async onMessage(message: { type: string; [k: string]: unknown }): Promise<void> {
+        // A webview that was hidden is made anew and counts its messages from "ready" again
+        this.received = message.type === 'ready' ? 1 : this.received + 1;
         this.session.touch();
         const entry = this.entry();
         if (!entry) {
@@ -178,10 +219,19 @@ export class SafeEditorPanel {
                 break;
             }
 
-            case 'updateCustom':
-                d.values[String(message.name)] = String(message.value ?? '');
-                this.setDirty();
+            case 'updateCustom': {
+                // A value typed just after a rename arrives under the old name. It is the
+                // renamed field's: no field is made under a name that is gone.
+                const sent = String(message.name);
+                const name = sent in d.values ? sent : this.renamed.get(sent);
+                if (name !== undefined && name in d.values) {
+                    d.values[name] = String(message.value ?? '');
+                    this.setDirty();
+                    // The editor drew the new name without this value: show it there
+                    if (name !== sent) { this.sendEntry(); }
+                }
                 break;
+            }
 
             case 'addCustomPrompt': {
                 const name = (await vscode.window.showInputBox({
@@ -191,6 +241,7 @@ export class SafeEditorPanel {
                 }))?.trim();
                 if (name && !(name in d.values)) {
                     d.values[name] = '';
+                    this.renamed.delete(name);
                     this.setDirty();
                     this.sendEntry();
                 }
@@ -208,13 +259,24 @@ export class SafeEditorPanel {
             case 'renameCustom': {
                 const oldName = String(message.oldName);
                 const newName = String(message.newName).trim();
-                if (newName && !(newName in d.values) && oldName in d.values) {
+                if (!(oldName in d.values)) {
+                    vscode.window.showWarningMessage(`AS Notes: The field "${oldName}" is no longer there, so it was not renamed.`);
+                } else if (!newName) {
+                    vscode.window.showWarningMessage('AS Notes: A field needs a name.');
+                } else if (newName in d.values) {
+                    if (newName !== oldName) {
+                        vscode.window.showWarningMessage(`AS Notes: A field named "${newName}" already exists.`);
+                    }
+                } else {
                     d.values[newName] = d.values[oldName];
                     delete d.values[oldName];
                     d.protectedFields = d.protectedFields.map((f) => (f === oldName ? newName : f));
+                    for (const [from, to] of this.renamed) {
+                        if (to === oldName) { this.renamed.set(from, newName); }
+                    }
+                    this.renamed.set(oldName, newName);
+                    this.renamed.delete(newName);
                     this.setDirty();
-                } else {
-                    vscode.window.showWarningMessage(`AS Notes: A field named "${newName}" already exists.`);
                 }
                 this.sendEntry(); // also when refused, so the old name shows again
                 break;
@@ -238,7 +300,7 @@ export class SafeEditorPanel {
                 break;
 
             case 'moveToGroup':
-                d.groupUuid = String(message.groupUuid ?? '');
+                d.moveToGroup = String(message.groupUuid ?? '') || null;
                 this.setDirty();
                 break;
 
@@ -256,9 +318,16 @@ export class SafeEditorPanel {
                 }
                 this.setDirty();
                 this.startTotp();
+                // The key that was typed is taken: the editor clears it from its field
+                void this.panel.webview.postMessage({ type: 'authenticatorKeySaved' });
                 this.sendEntry();
                 break;
             }
+
+            case 'revealTotp':
+                // Only now, because the person asked to see it
+                void this.panel.webview.postMessage({ type: 'authenticatorKey', value: d.values['otp'] ?? '' });
+                break;
 
             case 'removeTotp':
                 delete d.values['otp'];
@@ -365,6 +434,20 @@ export class SafeEditorPanel {
         this.sendEntry();
     }
 
+    /**
+     * Put the draft into the entry. The attachments that went in are taken off the draft's
+     * lists, so a draft that is typed into meanwhile, and applied again, does not add them twice.
+     */
+    private async applyDraft(entry: kdbxweb.KdbxEntry): Promise<void> {
+        const added = { ...this.draft.addedAttachments };
+        const removed = [...this.draft.removedAttachments];
+        await applyDraft(this.session.db, entry, { ...this.draft, addedAttachments: added, removedAttachments: removed });
+        for (const [name, bytes] of Object.entries(added)) {
+            if (this.draft.addedAttachments[name] === bytes) { delete this.draft.addedAttachments[name]; }
+        }
+        this.draft.removedAttachments = this.draft.removedAttachments.filter((name) => !removed.includes(name));
+    }
+
     /** Commit the draft to the entry and write the file. */
     private async commit(): Promise<void> {
         const entry = this.entry();
@@ -375,10 +458,10 @@ export class SafeEditorPanel {
             const edits = this.edits;
             if (this.dirty) {
                 entry.pushHistory(); // one history version per save
-                await applyDraft(this.session.db, entry, this.draft);
+                await this.applyDraft(entry);
                 this.session.markDirty();
             }
-            await this.session.save();
+            const result = await this.session.save();
             this.tree.refresh();
             // Text typed while the save ran is in the draft and not in the entry: keep both as they are
             if (this.edits === edits) {
@@ -387,9 +470,14 @@ export class SafeEditorPanel {
                 this.sendEntry();
                 void this.panel.webview.postMessage({ type: 'saved' });
             }
-            void vscode.window.showInformationMessage('AS Notes: Safe saved.');
+            // A copy is announced by the session, with where it is
+            if (result !== 'copied') {
+                void vscode.window.showInformationMessage('AS Notes: Safe saved.');
+            }
         } catch (err) {
-            vscode.window.showErrorMessage(`AS Notes: Failed to save safe - ${(err as Error).message}`);
+            vscode.window.showErrorMessage(err instanceof SafeChangedOnDiskError
+                ? `AS Notes: ${err.message}`
+                : `AS Notes: Failed to save safe - ${(err as Error).message}`);
         } finally {
             void this.panel.webview.postMessage({ type: 'saveDone' });
         }
@@ -402,7 +490,8 @@ export class SafeEditorPanel {
         }
         const view = draftToView(this.session.db, entry, this.draft);
         this.panel.title = view.title ? `Safe: ${view.title}` : 'Safe Entry';
-        void this.panel.webview.postMessage({ type: 'entry', view, dirty: this.dirty });
+        // `seen` is how many of the editor's messages this view has taken in: what it typed after that is newer
+        void this.panel.webview.postMessage({ type: 'entry', view, dirty: this.dirty, seen: this.received });
     }
 
     // ── TOTP streaming (from the draft's pending key) ─────────────────────────
@@ -475,7 +564,7 @@ export class SafeEditorPanel {
         if (this.discardOnClose || !this.dirty || !this.session.isUnlocked) {
             return;
         }
-        const entry = findEntry(this.session.db, this.entryUuid);
+        const entry = findLiveEntry(this.session.db, this.entryUuid);
         if (!entry) {
             return;
         }
@@ -491,11 +580,15 @@ export class SafeEditorPanel {
                 entry.pushHistory();
                 await applyDraft(this.session.db, entry, this.draft);
                 this.session.markDirty();
-                await this.session.save();
+                const result = await this.session.save();
                 this.tree.refresh();
-                void vscode.window.showInformationMessage('AS Notes: Safe saved.');
+                if (result !== 'copied') {
+                    void vscode.window.showInformationMessage('AS Notes: Safe saved.');
+                }
             } catch (err) {
-                vscode.window.showErrorMessage(`AS Notes: Failed to save safe - ${(err as Error).message}`);
+                vscode.window.showErrorMessage(err instanceof SafeChangedOnDiskError
+                    ? `AS Notes: ${err.message}`
+                    : `AS Notes: Failed to save safe - ${(err as Error).message}`);
             }
         }
     }

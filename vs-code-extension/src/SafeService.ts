@@ -86,6 +86,9 @@ export interface TotpConfig {
     algorithm: 'SHA1' | 'SHA256' | 'SHA512';
 }
 
+/** What the editor is told of an entry's one-time codes: how they are made, never the secret they are made from. */
+export type TotpView = Omit<TotpConfig, 'secretBase32'>;
+
 export interface EntryView {
     /** kdbxweb UUID string - the stable handle the UI passes back to mutate. */
     uuid: string;
@@ -99,9 +102,12 @@ export interface EntryView {
     tags: string[];
     /** Attachment names only (bytes are fetched on demand, never bulk-shipped). */
     attachmentNames: string[];
-    totp: TotpConfig | null;
-    /** The raw authenticator key stored in the `otp` field (otpauth URI or bare secret). */
-    authenticatorKey: string;
+    totp: TotpView | null;
+    /**
+     * Whether the entry has an authenticator key (the `otp` field). The key is a secret like the
+     * password: it is sent to the editor only when the person asks to see it.
+     */
+    hasAuthenticatorKey: boolean;
     /** Number of prior versions retained in the entry's history. */
     historyCount: number;
     /** Prior versions, newest last, for browse/restore. */
@@ -230,6 +236,10 @@ export function fieldTextOf(value: kdbxweb.KdbxEntryField | undefined): string {
 /** Internal short alias for readability within this module. */
 const fieldText = fieldTextOf;
 
+function totpView(config: TotpConfig | null): TotpView | null {
+    return config && { digits: config.digits, period: config.period, algorithm: config.algorithm };
+}
+
 /** Project a kdbxweb entry into the plain read model sent to the UI. */
 export function entryToView(entry: kdbxweb.KdbxEntry): EntryView {
     const customFields: Record<string, string> = {};
@@ -248,8 +258,8 @@ export function entryToView(entry: kdbxweb.KdbxEntry): EntryView {
         customFields,
         tags: [...entry.tags],
         attachmentNames: [...entry.binaries.keys()],
-        totp: readTotp(entry),
-        authenticatorKey: fieldText(entry.fields.get('otp')),
+        totp: totpView(readTotp(entry)),
+        hasAuthenticatorKey: fieldText(entry.fields.get('otp')) !== '',
         historyCount: entry.history.length,
         history: entry.history.map((h, index) => ({
             index,
@@ -282,7 +292,12 @@ export interface Draft {
     icon: number;
     expires: boolean;
     expiryTime: number | null;
-    groupUuid: string;
+    /**
+     * The group the person chose in the editor, or null when they chose none. The entry may be
+     * moved or deleted in the tree while its editor is open: only a choice made in the editor
+     * moves it on save.
+     */
+    moveToGroup: string | null;
     /** New attachments to add on save, name → bytes. */
     addedAttachments: Record<string, Uint8Array>;
     /** Existing attachment names to remove on save. */
@@ -307,7 +322,7 @@ export function createDraft(entry: kdbxweb.KdbxEntry): Draft {
         icon: entry.icon ?? 0,
         expires: entry.times.expires ?? false,
         expiryTime: entry.times.expiryTime ? entry.times.expiryTime.getTime() : null,
-        groupUuid: entry.parentGroup?.uuid.id ?? '',
+        moveToGroup: null,
         addedAttachments: Object.create(null),
         removedAttachments: [],
     };
@@ -336,8 +351,8 @@ export function draftToView(db: kdbxweb.Kdbx, entry: kdbxweb.KdbxEntry, draft: D
         customFields,
         tags: [...draft.tags],
         attachmentNames,
-        totp: totpConfigFromRaw(draft.values['otp'] ?? ''),
-        authenticatorKey: draft.values['otp'] ?? '',
+        totp: totpView(totpConfigFromRaw(draft.values['otp'] ?? '')),
+        hasAuthenticatorKey: (draft.values['otp'] ?? '') !== '',
         historyCount: entry.history.length,
         history: entry.history.map((h, index) => ({
             index,
@@ -348,7 +363,7 @@ export function draftToView(db: kdbxweb.Kdbx, entry: kdbxweb.KdbxEntry, draft: D
         expires: draft.expires,
         expiryTime: draft.expiryTime,
         icon: draft.icon,
-        groupUuid: draft.groupUuid,
+        groupUuid: draft.moveToGroup ?? entry.parentGroup?.uuid.id ?? '',
         groups: listGroups(db),
     };
 }
@@ -389,8 +404,8 @@ export async function applyDraft(
 
     entry.times.update();
 
-    if (draft.groupUuid && entry.parentGroup?.uuid.id !== draft.groupUuid) {
-        const target = db.getGroup(draft.groupUuid);
+    if (draft.moveToGroup && entry.parentGroup?.uuid.id !== draft.moveToGroup) {
+        const target = db.getGroup(draft.moveToGroup);
         if (target) {
             db.move(entry, target);
         }
@@ -440,6 +455,23 @@ export function findEntry(db: kdbxweb.Kdbx, uuidId: string): kdbxweb.KdbxEntry |
         return undefined;
     };
     return walk(db.getDefaultGroup());
+}
+
+/** Whether an entry is in the Recycle Bin, at any depth: it was deleted. */
+export function isInRecycleBin(db: kdbxweb.Kdbx, entry: kdbxweb.KdbxEntry): boolean {
+    const bin = db.meta.recycleBinUuid?.id;
+    for (let group = entry.parentGroup; bin && group; group = group.parentGroup) {
+        if (group.uuid.id === bin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Find an entry that is in the safe and not deleted: not in the Recycle Bin. */
+export function findLiveEntry(db: kdbxweb.Kdbx, uuidId: string): kdbxweb.KdbxEntry | undefined {
+    const entry = findEntry(db, uuidId);
+    return entry && !isInRecycleBin(db, entry) ? entry : undefined;
 }
 
 /** Read an attachment's decrypted bytes by name, or undefined if absent. */

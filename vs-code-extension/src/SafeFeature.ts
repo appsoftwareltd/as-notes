@@ -14,7 +14,7 @@ import { SafeTreeProvider, SafeNode, SafeDragAndDropController } from './SafeTre
 import { SafeLockedViewProvider } from './SafeLockedViewProvider';
 import { SafeAttachmentService } from './SafeAttachmentService';
 import { SafeEditorPanel } from './SafeEditorPanel';
-import { copyEphemeral } from './safeClipboard';
+import { copyEphemeral, clearCopied } from './safeClipboard';
 import {
     createSafe,
     saveSafe,
@@ -27,6 +27,7 @@ import type * as kdbxweb from 'kdbxweb';
 
 /** The currently-registered session, for the deactivate-time flush. */
 let activeSession: SafeSessionService | undefined;
+let activeLog: LogService | undefined;
 
 /**
  * Best-effort save on window close / extension shutdown. VS Code awaits the
@@ -34,6 +35,8 @@ let activeSession: SafeSessionService | undefined;
  * persisted when autoSaveOnLock is on. Not guaranteed on a crash.
  */
 export async function flushSafeSessionForShutdown(): Promise<void> {
+    // A password copied from the safe does not stay on the clipboard after the window closes
+    await clearCopied().catch((err) => activeLog?.error('safe', `could not clear the clipboard on shutdown: ${(err as Error).stack ?? err}`));
     const session = activeSession;
     if (!session?.isUnlocked) {
         return;
@@ -42,15 +45,17 @@ export async function flushSafeSessionForShutdown(): Promise<void> {
         return;
     }
     try {
-        // Commit any open editor drafts (can't prompt during shutdown), then write.
+        // Commit any open editor drafts (can't prompt during shutdown), then write. No one is
+        // there to ask, so a file that another program changed is left, and a copy is written.
         if (await SafeEditorPanel.commitDirtyDrafts(session)) {
             session.markDirty();
         }
         if (session.isDirty) {
-            await session.save();
+            await session.save(false, false);
         }
-    } catch {
-        /* best effort on shutdown */
+    } catch (err) {
+        // No one to tell while the window closes: the log keeps what went wrong
+        activeLog?.error('safe', `save on shutdown failed: ${(err as Error).stack ?? err}`);
     }
 }
 
@@ -70,6 +75,8 @@ export function registerSafeFeature(
             session.markDirty();
         }
     };
+    // Text typed while the lock's save runs is committed and saved too, before the editors close
+    session.hasUncommittedDrafts = () => SafeEditorPanel.hasUnsavedDrafts;
 
     const disposables: vscode.Disposable[] = [session, attachments];
 
@@ -91,6 +98,8 @@ export function registerSafeFeature(
                 SafeEditorPanel.closeAll();
                 attachments.wipe();
                 lockedView.refresh();
+                // A password copied from the safe does not outlive the lock
+                void clearCopied().catch((err) => log.error('safe', `could not clear the clipboard on lock: ${(err as Error).stack ?? err}`));
             }
         }),
     );
@@ -106,7 +115,8 @@ export function registerSafeFeature(
     const treeView = vscode.window.createTreeView('as-notes-safe', {
         treeDataProvider: tree,
         canSelectMany: true,
-        dragAndDropController: new SafeDragAndDropController(session, () => tree.refresh()),
+        // An open editor shows the group its entry was dragged to
+        dragAndDropController: new SafeDragAndDropController(session, () => { tree.refresh(); SafeEditorPanel.refreshOpen(); }),
     });
     disposables.push(treeView);
 
@@ -146,7 +156,8 @@ export function registerSafeFeature(
 
     // Expose the session for a best-effort flush on window close (see deactivate).
     activeSession = session;
-    disposables.push({ dispose: () => { if (activeSession === session) { activeSession = undefined; } } });
+    activeLog = log;
+    disposables.push({ dispose: () => { if (activeSession === session) { activeSession = undefined; activeLog = undefined; } } });
 
     const requireUnlocked = (): boolean => {
         session.touch();
@@ -363,6 +374,7 @@ export function registerSafeFeature(
             group.times.update();
             session.markDirty();
             tree.refresh();
+            SafeEditorPanel.refreshOpen();
         }
     });
 
@@ -389,6 +401,9 @@ export function registerSafeFeature(
         session.db.remove(group);
         session.markDirty();
         tree.refresh();
+        // The editors of the entries that went with it close: a save must not bring one back
+        SafeEditorPanel.closeDeleted(session);
+        SafeEditorPanel.refreshOpen();
     });
 
     reg('as-notes.safe.deleteEntry', async (node) => {
@@ -401,9 +416,10 @@ export function registerSafeFeature(
         // it deletes permanently. Tell the user which will actually happen.
         const toBin = session.db.meta.recycleBinEnabled !== false;
         const action = toBin ? 'Move to Recycle Bin' : 'Delete Permanently';
-        const detail = toBin
+        const detail = (toBin
             ? ''
-            : ' This safe has no recycle bin, so the entry will be permanently deleted.';
+            : ' This safe has no recycle bin, so the entry will be permanently deleted.')
+            + (SafeEditorPanel.hasUnsavedDraft(entry.uuid.id) ? ' Its open editor has unsaved changes, which will be discarded.' : '');
         const choice = await vscode.window.showWarningMessage(
             `Delete entry "${title}"?${detail}`,
             { modal: true },
@@ -415,6 +431,8 @@ export function registerSafeFeature(
         session.db.remove(entry);
         session.markDirty();
         tree.refresh();
+        // Its editor closes with it: a save there must not take it back out of the Recycle Bin
+        SafeEditorPanel.closeDeleted(session);
     });
 
     return disposables;
@@ -577,7 +595,7 @@ async function createSafeWizard(
 
         await session.setSafePath(target.fsPath);
         await session.acknowledgeSafe(target.fsPath); // created here - no backup prompt on reopen
-        session.adopt(db, target.fsPath);
+        session.adopt(db, target.fsPath, false, bytes);
         vscode.window.showInformationMessage(
             `AS Notes: Safe created at ${target.fsPath} (${size} bytes). It is unlocked and ready - add your first entry.`,
         );

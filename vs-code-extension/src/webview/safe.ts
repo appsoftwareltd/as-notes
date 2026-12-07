@@ -3,8 +3,13 @@
  *
  * Renders untrusted KDBX fields ONLY through the auto-escaping html`` helper
  * (ADR-0005). Text values are additionally written via `.value` (never string
- * attributes), so entry content never reaches an HTML parser. The raw TOTP
- * secret is never received here - codes are streamed from the host.
+ * attributes), so entry content never reaches an HTML parser. One-time codes
+ * are streamed from the host, and the authenticator key they are made from is
+ * received only when the person asks to see it.
+ *
+ * The host sends the entry again after many changes, and the form is drawn
+ * again each time. What a person is doing survives that: the focus, the caret,
+ * the scroll position, and text that is typed and not yet with the host.
  */
 
 import { html, setHtml } from './dom';
@@ -39,7 +44,7 @@ interface EntryView {
     tags: string[];
     attachmentNames: string[];
     totp: TotpView | null;
-    authenticatorKey: string;
+    hasAuthenticatorKey: boolean;
     historyCount: number;
     history: HistoryVersion[];
     expires: boolean;
@@ -65,8 +70,17 @@ const app = document.getElementById('app')!;
 let state: EntryView | null = null;
 let passwordVisible = false;
 let dirty = false;
+/** The authenticator key, while it is shown because the person asked. Hidden again when the form is drawn again. */
+let revealedKey: string | null = null;
+/** How many messages were sent to the host. An entry says how many of them it has taken in. */
+let sent = 0;
+/** The number of the last message that carried each field's text, by the field's selector. */
+const typedAt = new Map<string, number>();
+/** What was last sent for the tags and for each custom field's name: text that differs is typed and not committed. */
+const committed = new Map<string, string>();
 
 function post(msg: unknown): void {
+    sent++;
     vscode.postMessage(msg);
 }
 
@@ -152,7 +166,8 @@ function render(): void {
             <div class="field">
                 <label>Authenticator key</label>
                 <div class="row">
-                    <input type="text" id="authkey-input" placeholder="otpauth://… or a base32 key (Bitwarden format)" />
+                    <input type="text" id="authkey-input" placeholder="${s.hasAuthenticatorKey ? 'A key is saved. Paste a new one to replace it' : 'otpauth://… or a base32 key (Bitwarden format)'}" />
+                    ${s.hasAuthenticatorKey ? html`<button class="btn" id="toggle-authkey" title="Show authenticator key"><i class="codicon codicon-eye"></i></button>` : ''}
                     <button class="btn" id="set-totp">Save key</button>
                     ${s.totp ? html`<button class="btn danger" id="remove-totp">Remove</button>` : ''}
                 </div>
@@ -283,7 +298,6 @@ function populate(): void {
             nameEl.value = name;
         }
     }
-    setValue('#authkey-input', state.authenticatorKey);
     const groupSel = document.getElementById('group-select') as HTMLSelectElement | null;
     if (groupSel) {
         groupSel.value = state.groupUuid;
@@ -307,6 +321,125 @@ function cssEscape(value: string): string {
     return value.replace(/["\\]/g, '\\$&');
 }
 
+// ── Drawing the form again without taking it from under the person ─────────
+
+const TEXT_INPUTS = '[data-field], [data-custom-input], [data-rename-custom], #tags-input, #authkey-input';
+
+/** A selector that finds the same input again after the form is drawn again. */
+function selectorOf(el: Element): string | null {
+    if (el.id) {
+        return `#${el.id}`;
+    }
+    for (const attribute of ['data-field', 'data-custom-input', 'data-rename-custom']) {
+        const value = el.getAttribute(attribute);
+        if (value !== null) {
+            return `[${attribute}="${cssEscape(value)}"]`;
+        }
+    }
+    return null;
+}
+
+/**
+ * The text in the form that the host does not have, by selector: a field typed into after the
+ * `seen` messages the entry has taken in, tags and a custom field's name that are typed and
+ * not committed, and an authenticator key that is typed and not set.
+ */
+function textNotWithHost(seen: number): Map<string, string> {
+    const keep = new Map<string, string>();
+    for (const el of document.querySelectorAll<HTMLInputElement>(TEXT_INPUTS)) {
+        const selector = selectorOf(el);
+        if (!selector) {
+            continue;
+        }
+        if (el.hasAttribute('data-field') || el.hasAttribute('data-custom-input')) {
+            if ((typedAt.get(selector) ?? 0) > seen) { keep.set(selector, el.value); }
+        } else if (el.id === 'authkey-input') {
+            if (el.value !== '' && el.value !== revealedKey) { keep.set(selector, el.value); }
+        } else if (el.value !== drawnValue(el)) {
+            // Typed and not committed, or committed in a message this entry has not taken in
+            if (el.value !== committed.get(selector) || (typedAt.get(selector) ?? 0) > seen) { keep.set(selector, el.value); }
+        }
+    }
+    // What the entry has taken in is the host's now, accepted or refused
+    for (const selector of [...committed.keys()]) {
+        if ((typedAt.get(selector) ?? 0) <= seen) { committed.delete(selector); }
+    }
+    return keep;
+}
+
+/** What the form showed in the tags field or a custom field's name when it was drawn. */
+function drawnValue(el: HTMLInputElement): string {
+    return el.id === 'tags-input' ? (state?.tags ?? []).join(', ') : el.getAttribute('data-rename-custom')!;
+}
+
+/**
+ * Send the tags, or a custom field's new name, when the person is done with the field: on
+ * "change", and on leaving a field whose text was put back after the form was drawn again,
+ * for which a browser sends no "change". Returns whether `t` is such a field.
+ */
+function commitTyped(t: HTMLElement): boolean {
+    const rename = t.getAttribute('data-rename-custom');
+    if (t.id !== 'tags-input' && rename === null) {
+        return false;
+    }
+    const input = t as HTMLInputElement;
+    const selector = selectorOf(input)!;
+    if (committed.has(selector) ? committed.get(selector) === input.value : input.value === drawnValue(input)) {
+        return true; // the host has this already
+    }
+    if (rename === null) {
+        post({ type: 'setTags', tags: input.value.split(',') });
+    } else {
+        const newName = input.value.trim();
+        if (!newName || newName === rename) {
+            input.value = rename; // an empty name is not one: the old name shows again
+            return true;
+        }
+        post({ type: 'renameCustom', oldName: rename, newName });
+    }
+    committed.set(selector, input.value);
+    typedAt.set(selector, sent);
+    return true;
+}
+
+let redrawing = false;
+
+/** Draw the form for the entry the host sent, and give back the focus, the caret, the scroll and the text the host does not have. */
+function redraw(view: EntryView, seen: number): void {
+    const keep = textNotWithHost(seen);
+    const active = document.activeElement;
+    const focused = active && app.contains(active) ? selectorOf(active) : null;
+    let caret: [number, number] | null = null;
+    try {
+        const { selectionStart, selectionEnd } = active as HTMLInputElement;
+        if (typeof selectionStart === 'number' && typeof selectionEnd === 'number') { caret = [selectionStart, selectionEnd]; }
+    } catch { /* this kind of input has no caret */ }
+    const scroll = window.scrollY;
+
+    state = view;
+    revealedKey = null; // a key shown before is hidden again
+    // A browser may send "change" for a field it takes away while it is being typed into.
+    // That is not the person committing what they typed: it is kept, and put back below.
+    redrawing = true;
+    try {
+        render();
+    } finally {
+        redrawing = false;
+    }
+
+    for (const [selector, value] of keep) {
+        setValue(selector, value);
+    }
+    const again = focused ? document.querySelector<HTMLInputElement>(focused) : null;
+    if (again) {
+        again.focus({ preventScroll: true });
+        if (caret) {
+            try { again.setSelectionRange(caret[0], caret[1]); } catch { /* this kind of input has no caret */ }
+        }
+    }
+    window.scrollTo(window.scrollX, scroll);
+}
+
 // ── Events (delegated; no inline handlers - CSP forbids them) ───────────────
 
 app.addEventListener('input', (e) => {
@@ -314,18 +447,22 @@ app.addEventListener('input', (e) => {
     const field = t.getAttribute('data-field');
     if (field) {
         post({ type: 'updateField', field, value: (t as HTMLInputElement).value });
+        typedAt.set(selectorOf(t)!, sent);
         return;
     }
     const custom = t.getAttribute('data-custom-input');
     if (custom) {
         post({ type: 'updateCustom', name: custom, value: (t as HTMLInputElement).value });
+        typedAt.set(selectorOf(t)!, sent);
     }
 });
 
 app.addEventListener('change', (e) => {
+    if (redrawing) {
+        return;
+    }
     const t = e.target as HTMLElement;
-    if (t.id === 'tags-input') {
-        post({ type: 'setTags', tags: (t as HTMLInputElement).value.split(',') });
+    if (commitTyped(t)) {
         return;
     }
     if (t.id === 'group-select') {
@@ -339,13 +476,11 @@ app.addEventListener('change', (e) => {
         post({ type: 'setExpiry', expires: checked, time });
         return;
     }
-    // Renaming a custom field fires on blur/commit, not per keystroke.
-    const rename = t.getAttribute('data-rename-custom');
-    if (rename) {
-        const newName = (t as HTMLInputElement).value.trim();
-        if (newName && newName !== rename) {
-            post({ type: 'renameCustom', oldName: rename, newName });
-        }
+});
+
+app.addEventListener('focusout', (e) => {
+    if (!redrawing) {
+        commitTyped(e.target as HTMLElement);
     }
 });
 
@@ -414,11 +549,20 @@ app.addEventListener('click', (e) => {
             break;
         case 'set-totp': {
             const value = (document.getElementById('authkey-input') as HTMLInputElement)?.value;
-            if (value) {
+            // The key that is shown is the one that is saved
+            if (value && value !== revealedKey) {
                 post({ type: 'setTotp', value });
             }
             break;
         }
+        case 'toggle-authkey':
+            // The key is a secret like the password: the host sends it when it is asked for
+            if (revealedKey === null) {
+                post({ type: 'revealTotp' });
+            } else {
+                showKey(null);
+            }
+            break;
         case 'remove-totp':
             post({ type: 'removeTotp' });
             break;
@@ -429,25 +573,37 @@ app.addEventListener('click', (e) => {
     }
 });
 
+/** Show the authenticator key the host sent, or hide it again. A key being typed is left as it is. */
+function showKey(key: string | null): void {
+    const input = document.getElementById('authkey-input') as HTMLInputElement | null;
+    const toggle = document.getElementById('toggle-authkey') as HTMLButtonElement | null;
+    if (!input || (input.value !== '' && input.value !== revealedKey)) {
+        return;
+    }
+    revealedKey = key;
+    input.value = key ?? '';
+    if (toggle) {
+        toggle.title = key === null ? 'Show authenticator key' : 'Hide authenticator key';
+        setHtml(toggle, html`<i class="codicon codicon-${key === null ? 'eye' : 'eye-closed'}"></i>`);
+    }
+}
+
 // ── Host → webview ──────────────────────────────────────────────────────────
 
 window.addEventListener('message', (event) => {
     const msg = event.data;
     switch (msg.type) {
-        case 'entry': {
-            // An authenticator key is typed before it is set: the other fields reach the host as
-            // they are typed, this one is only here
-            const keyInput = document.getElementById('authkey-input') as HTMLInputElement | null;
-            const typedKey = keyInput && state && keyInput.value !== state.authenticatorKey ? keyInput.value : null;
-            const previousKey = state?.authenticatorKey;
-            state = msg.view as EntryView;
+        case 'entry':
             dirty = Boolean(msg.dirty);
-            render();
-            if (typedKey !== null && state.authenticatorKey === previousKey) {
-                setValue('#authkey-input', typedKey);
-            }
+            redraw(msg.view as EntryView, typeof msg.seen === 'number' ? msg.seen : sent);
             break;
-        }
+        case 'authenticatorKey':
+            showKey(String(msg.value ?? ''));
+            break;
+        case 'authenticatorKeySaved':
+            // The key that was typed is the entry's now
+            setValue('#authkey-input', '');
+            break;
         case 'dirty':
             dirty = Boolean(msg.dirty);
             applySaveState();
