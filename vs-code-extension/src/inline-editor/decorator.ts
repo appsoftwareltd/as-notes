@@ -7,7 +7,7 @@ import { isDiffLikeUri, isDiffViewVisible } from './diff-context';
 import { MarkdownParseCache } from './markdown-parse-cache';
 import { DecorationTypeRegistry } from './decorator/decoration-type-registry';
 import { filterDecorationsForEditor, ScopeEntry } from './decorator/visibility-model';
-import { handleCheckboxClick } from './decorator/checkbox-toggle';
+import { handleCheckboxClick, taskCheckboxes } from './decorator/checkbox-toggle';
 import { MermaidDiagramDecorations } from './decorator/mermaid-diagram-decorations';
 import { ImageInlineDecorations } from './decorator/image-inline-decorations';
 import { MathDecorations } from './math/math-decorations';
@@ -214,7 +214,7 @@ export class Decorator {
 
     // Check for checkbox click (single cursor, no selection)
     // If checkbox was toggled, skip decoration update to avoid flicker
-    if (kind === TextEditorSelectionChangeKind.Mouse && handleCheckboxClick(this.activeEditor)) {
+    if (kind === TextEditorSelectionChangeKind.Mouse && this.toggleCheckboxAtCursor()) {
       return;
     }
 
@@ -222,7 +222,29 @@ export class Decorator {
     this.updateDecorationsInternal();
   }
 
-  // Checkbox behavior lives in decorator/checkbox-toggle.ts
+  /**
+   * Toggle the task checkbox the cursor was clicked onto, if it is on one.
+   *
+   * Only where the editor draws a checkbox: not when the inline editor is off (by its setting,
+   * the licence or a diff view, where the text is shown as it is and a click must not change
+   * it), and only on a checkbox of a task item as the parser reads the document.
+   * The behavior itself lives in decorator/checkbox-toggle.ts.
+   */
+  private toggleCheckboxAtCursor(): boolean {
+    const editor = this.activeEditor;
+    if (!editor || !this.decorationsEnabled) {
+      return false;
+    }
+    if (this.skipDecorationsInDiffView && this.isDiffEditor()) {
+      return false;
+    }
+    // Most clicks are on a line with no checkbox: do not look further for those.
+    if (!editor.selection.isEmpty || !/\[[ xX]\]/.test(editor.document.lineAt(editor.selection.active.line).text)) {
+      return false;
+    }
+    const { decorations, text } = this.parseDocument(editor.document);
+    return handleCheckboxClick(editor, taskCheckboxes(decorations, text));
+  }
 
   /**
    * Updates decorations for document changes (debounced with batching).
