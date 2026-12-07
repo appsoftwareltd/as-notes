@@ -41,6 +41,7 @@ import { ensurePreCommitHook } from './GitHookService.js';
 import { applyAssetPathSettings } from './ImageDropProvider.js';
 import { slugifyBoard } from './KanbanTypes.js';
 import { LiveIndexQueue } from './LiveIndexQueue.js';
+import { LiveBufferIndexer } from './IndexLiveBuffer.js';
 import { LogService, NO_OP_LOGGER, formatLogError, setActiveLogger } from './LogService.js';
 import { findInnermostOpenBracket, hasNewCompleteWikilink } from './CompletionUtils.js';
 import { IgnoreService, createConfiguredIgnoreService } from './IgnoreService.js';
@@ -2233,56 +2234,52 @@ async function enterFullMode(
         ? toNotesRelativePath(notesRootPaths.root, uri.fsPath)
         : vscode.workspace.asRelativePath(uri, false);
 
-    const indexLiveBuffer = async (doc: vscode.TextDocument, isCancelled: () => boolean): Promise<void> => {
-        // Skip re-indexing while a rename operation is in progress.
-        // The rename flow applies workspace edits to multiple files;
-        // re-indexing them mid-operation is wasteful and can interfere
-        // with the rename flow.  refreshIndexAfterRename handles all
-        // re-indexing once the rename completes.
-        if (renameTracker.isRenaming) { return; }
-        // Skip re-indexing while a rename check is pending for this document.
-        // The rename tracker needs the stale index state to detect the change;
-        // refreshIndexAfterRename will re-index the file once the rename completes.
-        if (renameTracker.hasPendingEdit(doc.uri.toString())) { return; }
-        // An editor outlives its file when it has unsaved text: a deleted page must not come back.
-        try {
-            await vscode.workspace.fs.stat(doc.uri);
-        } catch {
-            return;
-        }
-        // The file may have been deleted or renamed, or a rename begun, during the await.
-        if (isCancelled() || !indexService || renameTracker.isRenaming || renameTracker.hasPendingEdit(doc.uri.toString())) { return; }
-
-        const page = indexService.getPageByPath(notesPath(doc.uri));
-        const indexedLinks = page ? indexService.getLinksForPage(page.id) : [];
-        const lines: string[] = [];
-        for (let i = 0; i < doc.lineCount; i++) {
-            lines.push(doc.lineAt(i).text);
-        }
-        const refreshCompletion = hasNewCompleteWikilink(lines, indexedLinks, wikilinkService);
-
-        if (!indexScanner?.indexBuffer(doc, Date.now())) { return; }
-        if (refreshCompletion) {
-            completionProvider?.refresh();
-        }
-        taskPanelProvider?.refresh();
-        searchPanelProvider?.refresh();
-        backlinkPanelProvider?.refresh();
-    };
+    // The job waits while the rename tracker is applying a rename or has a rename check
+    // pending on the document (the tracker needs the index as it was before the edit), and
+    // runs when the tracker lets go: see LiveBufferIndexer.
+    const liveBufferIndexer = new LiveBufferIndexer<vscode.TextDocument>({
+        queue: liveIndexQueue,
+        gates: renameTracker,
+        keyOf: (doc) => notesPath(doc.uri),
+        fileExists: async (doc) => {
+            try {
+                await vscode.workspace.fs.stat(doc.uri);
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        hasNewCompleteWikilink: (doc) => {
+            if (!indexService) { return false; }
+            const page = indexService.getPageByPath(notesPath(doc.uri));
+            const indexedLinks = page ? indexService.getLinksForPage(page.id) : [];
+            const lines: string[] = [];
+            for (let i = 0; i < doc.lineCount; i++) {
+                lines.push(doc.lineAt(i).text);
+            }
+            return hasNewCompleteWikilink(lines, indexedLinks, wikilinkService);
+        },
+        indexBuffer: (doc) => indexScanner?.indexBuffer(doc, Date.now()) ?? false,
+        onIndexed: (refreshCompletion) => {
+            if (refreshCompletion) {
+                completionProvider?.refresh();
+            }
+            taskPanelProvider?.refresh();
+            searchPanelProvider?.refresh();
+            backlinkPanelProvider?.refresh();
+        },
+        onError: (err) => logService.warn('extension', `failed to index edited buffer: ${formatLogError(err)}`),
+    });
 
     fullModeDisposables.push(
         vscode.workspace.onDidChangeTextDocument((e) => {
             const doc = e.document;
             if (!isMarkdown(doc)) { return; }
             if (nrp && !isInsideNotesRoot(nrp.root, doc.uri.fsPath)) { return; }
-            liveIndexQueue.schedule(notesPath(doc.uri), async (isCancelled) => {
-                try {
-                    await indexLiveBuffer(doc, isCancelled);
-                } catch (err) {
-                    logService.warn('extension', `failed to index edited buffer: ${formatLogError(err)}`);
-                }
-            });
+            liveBufferIndexer.documentChanged(doc);
         }),
+        // The index jobs the tracker put off run once it is done.
+        renameTracker.onDidReleaseIndexing(() => liveIndexQueue.release()),
     );
 
     // Re-trigger completion when the user backspaces inside a [[ ... ]] and
@@ -2344,15 +2341,14 @@ async function enterFullMode(
             let hasFolderDelete = false;
             for (const fileUri of e.files) {
                 liveIndexQueue.cancel(notesPath(fileUri));
+                // Through the scanner, so that a read of the file still running writes nothing.
                 if (isMarkdownUri(fileUri) && (!nrp || isInsideNotesRoot(nrp.root, fileUri.fsPath))) {
-                    const relativePath = notesRootPaths
-                        ? toNotesRelativePath(notesRootPaths.root, fileUri.fsPath)
-                        : vscode.workspace.asRelativePath(fileUri, false);
-                    indexService!.removePage(relativePath);
+                    indexScanner!.forgetFile(notesPath(fileUri));
                 } else {
                     // A folder (or other non-markdown item) was deleted — individual
                     // file URIs inside are not surfaced by VS Code. Run a stale scan
                     // to remove any orphaned index entries.
+                    indexScanner!.forgetFolder(notesPath(fileUri));
                     hasFolderDelete = true;
                 }
             }
@@ -2379,12 +2375,10 @@ async function enterFullMode(
             for (const { oldUri, newUri } of e.files) {
                 liveIndexQueue.cancel(notesPath(oldUri));
                 if (isMarkdownUri(oldUri) && (!nrp || isInsideNotesRoot(nrp.root, oldUri.fsPath))) {
-                    const oldPath = notesRootPaths
-                        ? toNotesRelativePath(notesRootPaths.root, oldUri.fsPath)
-                        : vscode.workspace.asRelativePath(oldUri, false);
-                    indexService!.removePage(oldPath);
+                    indexScanner!.forgetFile(notesPath(oldUri));
                 } else {
                     // A folder was renamed/moved — individual file URIs are not surfaced.
+                    indexScanner!.forgetFolder(notesPath(oldUri));
                     hasFolderRename = true;
                 }
                 if (isMarkdownUri(newUri) && (!nrp || isInsideNotesRoot(nrp.root, newUri.fsPath))) {

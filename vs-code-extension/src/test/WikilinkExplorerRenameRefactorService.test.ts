@@ -80,6 +80,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
                 staleScan,
                 indexFile,
                 indexBuffer,
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -118,6 +119,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile,
                 indexBuffer,
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -167,6 +169,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile: vi.fn().mockResolvedValue(undefined),
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -194,6 +197,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile: vi.fn().mockResolvedValue(undefined),
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -236,6 +240,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile,
                 indexBuffer,
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),
@@ -285,6 +290,7 @@ describe('WikilinkExplorerRenameRefactorService', () => {
             indexScanner: {
                 staleScan: vi.fn().mockResolvedValue(undefined),
                 indexFile: vi.fn().mockResolvedValue(undefined),
+                forgetFile: vi.fn(),
             } as never,
             notesRootPath: '/notes',
             safeSaveToFile: vi.fn().mockReturnValue(true),

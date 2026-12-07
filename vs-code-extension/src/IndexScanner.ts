@@ -31,15 +31,36 @@ export class IndexScanner {
     }
 
     /**
+     * The order of the operations on each page: the number of the latest one begun on a path.
+     * A disk read is two awaits long, and a file can be deleted, renamed away or indexed from
+     * newer text while it runs. Only the operation begun last on a path may write its page, so
+     * a read that was overtaken writes nothing: no deleted page comes back, and no older text
+     * replaces newer. Modelled in spec/live-index (`ReadsVoided`, `SweepSkipsTouched`).
+     */
+    private clock = 0;
+    private readonly latest = new Map<string, number>();
+
+    /** Begin an operation on a path: it is now the latest one there. */
+    private begin(relativePath: string): number {
+        const tick = ++this.clock;
+        this.latest.set(relativePath, tick);
+        return tick;
+    }
+
+    /**
      * Index a single file by URI. Reads content, resolves mtime, and delegates
      * to IndexService.indexFileContent().
      *
      * `.enc.md` files are silently skipped -- they are never indexed.
+     *
+     * @returns false when nothing was indexed: a file the index must not hold, or a read that
+     *          was overtaken while it ran (the file was removed, or indexed again since)
      */
-    async indexFile(uri: vscode.Uri): Promise<void> {
-        if (!this.isIndexable(uri)) { return; }
+    async indexFile(uri: vscode.Uri): Promise<boolean> {
+        if (!this.isIndexable(uri)) { return false; }
         const relativePath = this.relativePath(uri);
         const filename = path.basename(uri.fsPath);
+        const tick = this.begin(relativePath);
 
         const contentBytes = await vscode.workspace.fs.readFile(uri);
         const content = Buffer.from(contentBytes).toString('utf-8');
@@ -47,7 +68,12 @@ export class IndexScanner {
         const stat = await vscode.workspace.fs.stat(uri);
         const mtime = stat.mtime;
 
+        if (this.latest.get(relativePath) !== tick) {
+            this.logger.info('IndexScanner', `indexFile: ${relativePath} was removed or indexed again while it was read; this read is dropped`);
+            return false;
+        }
         this.indexService.indexFileContent(relativePath, filename, content, mtime);
+        return true;
     }
 
     /**
@@ -57,8 +83,39 @@ export class IndexScanner {
     indexBuffer(document: { uri: vscode.Uri; getText(): string }, mtime: number): boolean {
         if (!this.isIndexable(document.uri)) { return false; }
         const relativePath = this.relativePath(document.uri);
+        this.begin(relativePath);
         this.indexService.indexFileContent(relativePath, path.basename(document.uri.fsPath), document.getText(), mtime);
         return true;
+    }
+
+    /**
+     * Take a file that was deleted or renamed away out of the index. A read of it still
+     * running writes nothing afterwards.
+     *
+     * @param relativePath - the file's path from the notes root
+     */
+    forgetFile(relativePath: string): void {
+        this.begin(relativePath);
+        this.indexService.removePage(relativePath);
+    }
+
+    /**
+     * Take every file under a folder that was deleted or renamed away out of the index, with
+     * the reads of them still running.
+     *
+     * @param relativePath - the folder's path from the notes root
+     */
+    forgetFolder(relativePath: string): void {
+        const under = `${relativePath}/`;
+        for (const known of [...this.latest.keys()]) {
+            if (known.startsWith(under)) { this.begin(known); }
+        }
+        for (const page of this.indexService.getAllPages()) {
+            if (page.path.startsWith(under)) {
+                this.begin(page.path);
+                this.indexService.removePage(page.path);
+            }
+        }
     }
 
     /**
@@ -154,6 +211,8 @@ export class IndexScanner {
         progress?: vscode.Progress<{ message?: string; increment?: number }>,
         token?: vscode.CancellationToken,
     ): Promise<ScanSummary> {
+        // Before the files are listed: what happens to a page from here on is newer than the list.
+        const scanTick = ++this.clock;
         const pattern = new vscode.RelativePattern(this.notesRoot, '**/*.{md,markdown}');
         const allFiles = await vscode.workspace.findFiles(pattern);
         // Never index encrypted files -- their content is ciphertext, not markdown.
@@ -166,7 +225,6 @@ export class IndexScanner {
         });
 
         const existingPages = this.indexService.getAllPages();
-        const existingByPath = new Map(existingPages.map(p => [p.path, p]));
         const scannedPaths = new Set<string>();
 
         this.logger.info('IndexScanner', `staleScan: starting — ${files.length} files on disk, ${existingPages.length} in index`);
@@ -186,11 +244,21 @@ export class IndexScanner {
             if (token?.isCancellationRequested) { break; }
 
             const relativePath = this.relativePath(fileUri);
-            scannedPaths.add(relativePath);
 
             try {
-                const stat = await vscode.workspace.fs.stat(fileUri);
-                const existing = existingByPath.get(relativePath);
+                let stat: vscode.FileStat;
+                try {
+                    stat = await vscode.workspace.fs.stat(fileUri);
+                } catch (err) {
+                    // Deleted since it was listed: not on disk, so not scanned. Any other
+                    // failure says nothing about the file, and its page stays.
+                    if (!isFileNotFound(err)) { scannedPaths.add(relativePath); }
+                    throw err;
+                }
+                scannedPaths.add(relativePath);
+                // The page as it is now, not as it was when the scan began: a handler may
+                // have indexed the file since.
+                const existing = this.indexService.getPageByPath(relativePath);
 
                 if (!existing) {
                     // New file — not in DB
@@ -216,11 +284,15 @@ export class IndexScanner {
             }
         }
 
-        // Detect deleted files (in DB but not on disk)
-        for (const [existingPath] of existingByPath) {
-            if (!scannedPaths.has(existingPath)) {
-                this.indexService.removePage(existingPath);
-                summary.deletedFiles++;
+        // Detect deleted files (in DB but not on disk). Only a page nothing has touched since
+        // the scan began: the list of files is that old, so a page indexed or removed since
+        // then (a file made while the scan ran) is newer than what the scan knows.
+        if (!token?.isCancellationRequested) {
+            for (const { path: existingPath } of existingPages) {
+                if (!scannedPaths.has(existingPath) && (this.latest.get(existingPath) ?? 0) < scanTick) {
+                    this.forgetFile(existingPath);
+                    summary.deletedFiles++;
+                }
             }
         }
 
@@ -228,4 +300,10 @@ export class IndexScanner {
         this.logger.info('IndexScanner', `staleScan: complete — ${summary.newFiles} new, ${summary.staleFiles} stale, ${summary.deletedFiles} deleted, ${summary.unchanged} unchanged`);
         return summary;
     }
+}
+
+/** Whether a file system error says the file is not there (VS Code's code, or Node's). */
+function isFileNotFound(err: unknown): boolean {
+    const code = (err as { code?: unknown } | null)?.code;
+    return code === 'FileNotFound' || code === 'ENOENT';
 }

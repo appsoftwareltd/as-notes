@@ -73,6 +73,64 @@ describe('LiveIndexQueue', () => {
         );
     });
 
+    it('puts a job off while a gate is closed and never drops it', async () => {
+        const gated = fc.oneof(
+            { weight: 4, arbitrary: fc.record({ kind: fc.constant('edit' as const), key: fc.constantFrom(...FILES) }) },
+            { weight: 2, arbitrary: fc.record({ kind: fc.constant('cancel' as const), key: fc.constantFrom(...FILES, ...FOLDERS) }) },
+            { weight: 4, arbitrary: fc.record({ kind: fc.constant('wait' as const), ms: fc.integer({ min: 1, max: 700 }) }) },
+            { weight: 2, arbitrary: fc.constant({ kind: 'close' as const }) },
+            { weight: 2, arbitrary: fc.constant({ kind: 'open' as const }) },
+        );
+        await fc.assert(
+            fc.asyncProperty(fc.array(gated, { minLength: 1, maxLength: 40 }), async (steps) => {
+                const queue = new LiveIndexQueue(DELAY);
+                let closed = false;
+                /** The text of each file that exists, as a count of its edits, and what the index holds of it. */
+                const text = new Map<string, number>();
+                const index = new Map<string, number>();
+                // The job as the extension writes it: wait while the gate is closed, ask the
+                // disk, wait again if the gate closed meanwhile, then index the file as it is.
+                const jobFor = (key: string) => {
+                    const job = async (isCancelled: () => boolean): Promise<void> => {
+                        if (closed) { queue.hold(key, job); return; }
+                        await new Promise((r) => setTimeout(r, AWAIT));
+                        if (isCancelled()) { return; }
+                        if (closed) { queue.hold(key, job); return; }
+                        index.set(key, text.get(key)!);
+                    };
+                    return job;
+                };
+                for (const s of steps) {
+                    if (s.kind === 'edit') {
+                        text.set(s.key, (text.get(s.key) ?? 0) + 1);
+                        queue.schedule(s.key, jobFor(s.key));
+                    } else if (s.kind === 'cancel') {
+                        // The file, or every file under the folder, is deleted.
+                        for (const key of [...text.keys()]) {
+                            if (key === s.key || key.startsWith(`${s.key}/`)) { text.delete(key); index.delete(key); }
+                        }
+                        queue.cancel(s.key);
+                    } else if (s.kind === 'close') {
+                        closed = true;
+                    } else if (s.kind === 'open') {
+                        closed = false;
+                        queue.release();
+                    } else {
+                        await vi.advanceTimersByTimeAsync(s.ms);
+                    }
+                }
+                // The gate opens in the end, and everything settles.
+                closed = false;
+                queue.release();
+                await vi.advanceTimersByTimeAsync(2 * (DELAY + AWAIT));
+
+                // Every file that exists is indexed with its latest text, and no other.
+                expect([...index].sort()).toEqual([...text].sort());
+            }),
+            fuzz(400),
+        );
+    });
+
     it('goes on after a job that fails', async () => {
         const queue = new LiveIndexQueue(DELAY);
         const ran: string[] = [];

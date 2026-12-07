@@ -72,6 +72,14 @@ export class WikilinkRenameTracker implements vscode.Disposable {
     /** Fires after a rename is declined and the document has been re-indexed. */
     readonly onDidDeclineRename = this._onDidDeclineRename.event;
 
+    private readonly _onDidReleaseIndexing = new vscode.EventEmitter<void>();
+    /**
+     * Fires when the tracker stops holding back the live index: a pending edit was dropped
+     * with no rename check, or a rename check ended (nothing renamed, declined, or applied).
+     * The extension then runs the index jobs that `hasPendingEdit` and `isRenaming` put off.
+     */
+    readonly onDidReleaseIndexing = this._onDidReleaseIndexing.event;
+
     /** Tracks the wikilink the cursor was inside during the most recent edit. */
     private pendingEdit: PendingEditInfo | undefined;
 
@@ -102,6 +110,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
 
     dispose(): void {
         this._onDidDeclineRename.dispose();
+        this._onDidReleaseIndexing.dispose();
         for (const d of this.disposables) {
             d.dispose();
         }
@@ -182,7 +191,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         const isCompletionInsert = event.contentChanges.length > 0 &&
             event.contentChanges.every(c => c.text.endsWith(']]'));
         if (isCompletionInsert) {
-            this.pendingEdit = undefined;
+            this.dropPendingEdit();
             return;
         }
 
@@ -192,7 +201,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
             const cursorPos = editor.selection.active;
             const lines = Array.from({ length: event.document.lineCount }, (_, index) => event.document.lineAt(index).text);
             if (isPositionInsideCode(lines, cursorPos.line, Math.max(0, cursorPos.character - 1))) {
-                this.pendingEdit = undefined;
+                this.dropPendingEdit();
                 return;
             }
             const lineText = event.document.lineAt(cursorPos.line).text;
@@ -225,6 +234,8 @@ export class WikilinkRenameTracker implements vscode.Disposable {
             );
             if (doc) {
                 this.checkForRenames(doc);
+            } else {
+                this._onDidReleaseIndexing.fire();
             }
         }
     }
@@ -245,7 +256,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         const document = event.textEditor.document;
         const lines = Array.from({ length: document.lineCount }, (_, index) => document.lineAt(index).text);
         if (isPositionInsideCode(lines, cursorPos.line, Math.max(0, cursorPos.character - 1))) {
-            this.pendingEdit = undefined;
+            this.dropPendingEdit();
             return;
         }
         const lineText = document.lineAt(cursorPos.line).text;
@@ -289,9 +300,29 @@ export class WikilinkRenameTracker implements vscode.Disposable {
         return best;
     }
 
+    /** Drop the pending edit with no rename check, and let the live index run again. */
+    private dropPendingEdit(): void {
+        if (!this.pendingEdit) { return; }
+        this.pendingEdit = undefined;
+        this._onDidReleaseIndexing.fire();
+    }
+
     // ── Rename detection ───────────────────────────────────────────────
 
+    /**
+     * Compare the document with its page in the index and offer the renames found. However
+     * the check ends, the live index is released: the index job the pending edit put off
+     * runs after it, so the text typed is indexed also when nothing was renamed.
+     */
     private async checkForRenames(document: vscode.TextDocument): Promise<void> {
+        try {
+            await this.detectAndOfferRenames(document);
+        } finally {
+            this._onDidReleaseIndexing.fire();
+        }
+    }
+
+    private async detectAndOfferRenames(document: vscode.TextDocument): Promise<void> {
         if (!this.indexService.isOpen) {
             return;
         }
@@ -662,7 +693,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
 
         for (const fm of fileMerges) {
             // The merged source is in the trash: its page must not stay behind.
-            this.indexService.removePage(this.toRelativePath(fm.oldUri));
+            this.indexScanner.forgetFile(this.toRelativePath(fm.oldUri));
             if (!indexedUris.has(fm.newUri.toString())) {
                 try {
                     await reindexWorkspaceUri(fm.newUri, { indexScanner: this.indexScanner });
@@ -681,7 +712,7 @@ export class WikilinkRenameTracker implements vscode.Disposable {
                     const oldPath = this.notesRootUri
                         ? toNotesRelativePath(this.notesRootUri.fsPath, fr.oldUri.fsPath)
                         : vscode.workspace.asRelativePath(fr.oldUri, false);
-                    this.indexService.removePage(oldPath);
+                    this.indexScanner.forgetFile(oldPath);
                     // Index at the new path
                     await reindexWorkspaceUri(fr.newUri, { indexScanner: this.indexScanner });
                     indexedUris.add(fr.newUri.toString());

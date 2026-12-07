@@ -332,6 +332,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         const wikilinkService = new WikilinkService();
@@ -478,6 +479,7 @@ describe('WikilinkRenameTracker — promptAndPerformRenames', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         const tracker = new WikilinkRenameTracker(
@@ -644,6 +646,7 @@ describe('WikilinkRenameTracker — merge on rename to existing', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         // Mock openTextDocument to return different content for old vs new files
@@ -720,7 +723,7 @@ describe('WikilinkRenameTracker — merge on rename to existing', () => {
     });
 
     it('moves the source file to the trash after merge on accept, and drops its page', async () => {
-        const { tracker, document, indexService, oldUri, renames } = makeMergeMocks();
+        const { tracker, document, indexScanner, oldUri, renames } = makeMergeMocks();
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
         vi.mocked(vscode.workspace.asRelativePath).mockImplementation(((uri: { fsPath: string }) => uri.fsPath) as never);
 
@@ -728,7 +731,7 @@ describe('WikilinkRenameTracker — merge on rename to existing', () => {
             .promptAndPerformRenames(document, renames, 'referencing.md');
 
         expect(vscode.workspace.fs.delete).toHaveBeenCalledWith(oldUri, { useTrash: true });
-        expect(indexService.removePage).toHaveBeenCalledWith('/notes/sub/OldName.md');
+        expect(indexScanner.forgetFile).toHaveBeenCalledWith('/notes/sub/OldName.md');
     });
 
     it('keeps the source file and says why when the merged text is not applied', async () => {
@@ -840,6 +843,7 @@ describe('WikilinkRenameTracker — alias matching page own name', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         // Mock openTextDocument for merge content
@@ -977,6 +981,7 @@ describe('WikilinkRenameTracker — cross-directory merge detection', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         const oldFileContent = `---\ntitle: ${oldPageName}\n---\n\nOld content`;
@@ -1108,6 +1113,7 @@ describe('WikilinkRenameTracker — progress notifications', () => {
         const indexScanner = {
             indexFile: vi.fn().mockResolvedValue(undefined),
             indexBuffer: vi.fn().mockReturnValue(true),
+            forgetFile: vi.fn(),
         };
 
         const tracker = new WikilinkRenameTracker(
@@ -1212,7 +1218,7 @@ describe('WikilinkRenameTracker — save() during merge flow', () => {
                 getPageById: vi.fn().mockReturnValue(undefined),
                 updateAliasRename: vi.fn(),
             } as never,
-            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true) } as never,
+            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true), forgetFile: vi.fn() } as never,
         );
 
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
@@ -1289,7 +1295,7 @@ describe('WikilinkRenameTracker — no save() during alias rename flow', () => {
                 getPageById: vi.fn().mockReturnValue(undefined),
                 updateAliasRename: vi.fn(),
             } as never,
-            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true) } as never,
+            { indexFile: vi.fn().mockResolvedValue(undefined), indexBuffer: vi.fn().mockReturnValue(true), forgetFile: vi.fn() } as never,
         );
 
         vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
@@ -1304,5 +1310,111 @@ describe('WikilinkRenameTracker — no save() during alias rename flow', () => {
             }], 'referencing.md');
 
         expect(canonicalSave).not.toHaveBeenCalled();
+    });
+});
+
+// ── Letting the live index go ─────────────────────────────────────────────────
+
+describe('WikilinkRenameTracker — releases the live index', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    type Internals = {
+        pendingEdit: { docKey: string; line: number; wikilinkStartPos: number } | undefined;
+        checkForRenames(document: unknown): Promise<void>;
+        onSelectionChanged(event: unknown): void;
+        onActiveEditorChanged(editor: unknown): void;
+    };
+
+    function makeReleaseMocks(indexedLinkName: string) {
+        const documentUri = { fsPath: '/notes/page.md', toString: () => 'file:///notes/page.md' };
+        const text = 'see [[Garden]] here';
+        const document = { uri: documentUri, languageId: 'markdown', getText: () => text, lineCount: 1, lineAt: () => ({ text }) };
+        const indexService = {
+            isOpen: true,
+            getPageByPath: vi.fn().mockReturnValue({ id: 1 }),
+            getLinksForPage: vi.fn().mockReturnValue([{ page_name: indexedLinkName, line: 0, start_col: 4 }]),
+            resolveAlias: vi.fn().mockReturnValue(undefined),
+            findPagesLinkingToPageNames: vi.fn().mockReturnValue([]),
+            updateRename: vi.fn(),
+            saveToFile: vi.fn(),
+        };
+        const indexScanner = { indexFile: vi.fn(), indexBuffer: vi.fn().mockReturnValue(true), forgetFile: vi.fn() };
+        const fileService = {
+            resolveTargetUriCaseInsensitive: vi.fn().mockResolvedValue({ uri: { fsPath: '/notes/x.md', toString: () => 'file:///notes/x.md' }, viaAlias: false }),
+            fileExists: vi.fn().mockResolvedValue(false),
+        };
+        const tracker = new WikilinkRenameTracker(new WikilinkService(), fileService as never, indexService as never, indexScanner as never);
+        const released = vi.fn();
+        tracker.onDidReleaseIndexing(released);
+        return { tracker: tracker as unknown as Internals & WikilinkRenameTracker, document, released, indexScanner };
+    }
+
+    it('after a check that finds nothing renamed', async () => {
+        const { tracker, document, released } = makeReleaseMocks('Garden');
+        tracker.pendingEdit = { docKey: 'file:///notes/page.md', line: 0, wikilinkStartPos: 4 };
+
+        // The cursor moves out of the link.
+        tracker.onSelectionChanged({ textEditor: { document }, selections: [{ active: { line: 0, character: 0 } }] });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(tracker.hasPendingEdit('file:///notes/page.md')).toBe(false);
+        expect(released).toHaveBeenCalledTimes(1);
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it('after a rename that is declined, once the document is indexed', async () => {
+        const { tracker, document, released, indexScanner } = makeReleaseMocks('Plot');
+        vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('No' as never);
+
+        await tracker.checkForRenames(document);
+
+        expect(indexScanner.indexBuffer).toHaveBeenCalledWith(document, expect.any(Number));
+        expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('after a rename that is applied, when it is no longer renaming', async () => {
+        const { tracker, document, released } = makeReleaseMocks('Plot');
+        vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Yes' as never);
+        let renamingAtRelease: boolean | undefined;
+        released.mockImplementation(() => { renamingAtRelease = tracker.isRenaming; });
+
+        await tracker.checkForRenames(document);
+
+        expect(released).toHaveBeenCalledTimes(1);
+        expect(renamingAtRelease).toBe(false);
+    });
+
+    it('when the pending edit is dropped because the cursor is in code', () => {
+        const { tracker, released } = makeReleaseMocks('Garden');
+        const code = '`[[Garden]]`';
+        const document = { uri: { toString: () => 'file:///notes/page.md' }, lineCount: 1, lineAt: () => ({ text: code }) };
+        tracker.pendingEdit = { docKey: 'file:///notes/page.md', line: 0, wikilinkStartPos: 1 };
+
+        tracker.onSelectionChanged({ textEditor: { document }, selections: [{ active: { line: 0, character: 5 } }] });
+
+        expect(tracker.hasPendingEdit('file:///notes/page.md')).toBe(false);
+        expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('when the editor is left and its document is closed', () => {
+        const { tracker, released } = makeReleaseMocks('Garden');
+        tracker.pendingEdit = { docKey: 'file:///notes/gone.md', line: 0, wikilinkStartPos: 0 };
+
+        tracker.onActiveEditorChanged(undefined);
+
+        expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('not while the cursor stays in the link', () => {
+        const { tracker, document, released } = makeReleaseMocks('Garden');
+        tracker.pendingEdit = { docKey: 'file:///notes/page.md', line: 0, wikilinkStartPos: 4 };
+
+        tracker.onSelectionChanged({ textEditor: { document }, selections: [{ active: { line: 0, character: 8 } }] });
+
+        expect(tracker.hasPendingEdit('file:///notes/page.md')).toBe(true);
+        expect(released).not.toHaveBeenCalled();
     });
 });

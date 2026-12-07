@@ -13,11 +13,19 @@ function fuzz(runs: number): fc.Parameters<unknown> {
     return { numRuns: Number(process.env.SCANNER_FUZZ_RUNS ?? runs), seed: seed === undefined ? 20261124 : Number(seed) };
 }
 
+const editor = vi.hoisted(() => ({ documents: [] as unknown[] }));
+
 vi.mock('vscode', () => ({
-    workspace: { fs: { readFile: async () => Buffer.from('# text'), stat: async () => ({ mtime: 5 }) } },
+    workspace: {
+        fs: { readFile: async () => Buffer.from('# text'), stat: async () => ({ mtime: 5 }) },
+        get textDocuments() { return editor.documents; },
+    },
 }));
 
+import * as fs from 'fs';
+import * as nodePath from 'path';
 import { IndexScanner } from '../IndexScanner.js';
+import { reindexWorkspaceUri } from '../WikilinkRefactorService.js';
 
 const ROOT = '/home/sample/notes';
 const IGNORED = 'Archive/';
@@ -48,8 +56,32 @@ describe('IndexScanner', () => {
                 const fromBuffer: string[] = [];
                 expect(scannerWith(fromBuffer).indexBuffer({ uri, getText: () => 'x' }, 1)).toBe(allowed);
                 expect(fromBuffer).toEqual(allowed ? [path] : []);
+
+                // After a rename or a merge, a file is indexed again from its editor when it
+                // is open (a decrypted note is open as plain text) and from disk when not.
+                for (const open of [true, false]) {
+                    const after: string[] = [];
+                    editor.documents = open ? [{ uri: { fsPath: `${r}/${path}`, toString: () => `file://${r}/${path}` }, getText: () => 'x' }] : [];
+                    const reindexed = { fsPath: `${r}/${path}`, toString: () => `file://${r}/${path}` } as never;
+                    await reindexWorkspaceUri(reindexed, { indexScanner: scannerWith(after) });
+                    expect(after).toEqual(allowed ? [path] : []);
+                }
             }),
             fuzz(500),
         );
+    });
+
+    it('is the only code that writes a page or removes one', () => {
+        // The rule above holds for what goes through the scanner. A call to the index from
+        // anywhere else goes round it: an encrypted, ignored or outside file could be indexed,
+        // and a removal would not stop a read of the file that is still running.
+        const src = nodePath.join(__dirname, '..');
+        const offenders = fs.readdirSync(src)
+            .filter((file) => file.endsWith('.ts') && file !== 'IndexScanner.ts' && file !== 'IndexService.ts')
+            .filter((file) => /\.(indexFileContent|removePage)\(/.test(fs.readFileSync(nodePath.join(src, file), 'utf-8')));
+        expect(
+            offenders,
+            'Index a file with IndexScanner.indexFile or indexBuffer, and remove one with forgetFile or forgetFolder, not with IndexService directly',
+        ).toEqual([]);
     });
 });

@@ -25,8 +25,8 @@ interface ExplorerRenameRefactorDeps {
     files: readonly ExplorerRenameFile[];
     renameTrackerIsRenaming: boolean;
     wikilinkService: WikilinkService;
-    indexService: Pick<IndexService, 'findPagesByFilename' | 'removePage' | 'findPagesLinkingToPageNames' | 'getAllPages'>;
-    indexScanner: Pick<IndexScanner, 'staleScan' | 'indexFile' | 'indexBuffer'>;
+    indexService: Pick<IndexService, 'findPagesByFilename' | 'findPagesLinkingToPageNames' | 'getAllPages'>;
+    indexScanner: Pick<IndexScanner, 'staleScan' | 'indexFile' | 'indexBuffer' | 'forgetFile'>;
     notesRootPath?: string;
     safeSaveToFile: () => boolean;
     refreshProviders: () => void;
@@ -102,7 +102,7 @@ async function runExplorerRenameRefactors({
                 await mergePageInto(newUri, targetUri);
 
                 progress.report('Refreshing index');
-                indexService.removePage(newPath);
+                indexScanner.forgetFile(newPath);
                 try {
                     await reindexWorkspaceUri(targetUri, { indexScanner });
                 } catch { /* best effort */ }
@@ -194,7 +194,7 @@ async function runExplorerRenameRefactors({
             const oldPath = notesRootPath
                 ? toNotesRelativePath(notesRootPath, merge.oldUri.fsPath)
                 : vscode.workspace.asRelativePath(merge.oldUri, false);
-            indexService.removePage(oldPath);
+            indexScanner.forgetFile(oldPath);
             try {
                 await reindexWorkspaceUri(merge.newUri, { indexScanner });
             } catch { /* best effort */ }
@@ -203,7 +203,7 @@ async function runExplorerRenameRefactors({
             const oldPath = notesRootPath
                 ? toNotesRelativePath(notesRootPath, rename.oldUri.fsPath)
                 : vscode.workspace.asRelativePath(rename.oldUri, false);
-            indexService.removePage(oldPath);
+            indexScanner.forgetFile(oldPath);
             try {
                 await reindexWorkspaceUri(rename.newUri, { indexScanner });
             } catch { /* best effort */ }
