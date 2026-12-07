@@ -57,19 +57,58 @@ describe('slugify', () => {
         );
     });
 
-    it('gives links to missing pages files of their own, and every file a safe name', () => {
+    it('gives pages, second pages of a name and links to missing pages files of their own, with safe names that nothing else has', () => {
+        // The files something else writes at the root: a static page, the generated home page
+        const reserved = fc.subarray(['index', 'about', 'c', 'page']);
         fc.assert(
-            fc.property(fc.array(pageName, { maxLength: 4 }), fc.array(pageName, { maxLength: 4 }), (names, targets) => {
-                const resolver = new FileResolver(['index.md', ...names.map((n) => `${n}.md`)]);
+            fc.property(fc.array(pageName, { maxLength: 4 }), fc.array(pageName, { maxLength: 4 }), fc.boolean(), reserved, fc.array(fc.tuple(fc.nat(3), fc.constantFrom('a/', 'b/')), { maxLength: 3 }), (names, targets, withIndex, taken, twins) => {
+                const listed = [...(withIndex ? ['index'] : []), ...names];
+                const resolver = new FileResolver(listed.map((n) => `${n}.md`), new Set(), taken);
                 const pages = resolver.listPages().map((p) => p.href);
+                // A second file of a listed name, in another folder
+                const seconds = listed.length === 0 ? [] : [...new Set(twins.map(([pick, folder]) => `${folder}${listed[pick % listed.length]!}`))]
+                    .map((twin) => resolver.hrefForDuplicate(twin.slice(2), twin));
                 targets.forEach((t) => resolver.resolve(t));
                 const placeholders = [...resolver.getMissingTargets()].map((t) => resolver.resolve(t));
-                const all = [...pages, ...placeholders];
+                const all = [...pages, ...seconds, ...placeholders];
                 expect(new Set(all).size).toBe(all.length);
-                for (const href of all) expect(href).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*\.html$/);
+                for (const href of all) {
+                    expect(href).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*\.html$/);
+                    expect(taken).not.toContain(href.slice(0, -'.html'.length));
+                }
                 for (const t of targets) expect(all).toContain(resolver.resolve(t));
+                // Asking again gives the same file
+                expect(resolver.listPages().map((p) => p.href)).toEqual(pages);
             }),
             fuzz(1000),
+        );
+    });
+
+    it('finds a page by its name in any case and with other separators, and not by its slug alone', () => {
+        const resolver = new FileResolver(['C.md', '2026-03-01.md', 'Plant Foods.md', 'My_Page.md']);
+        expect(resolver.find('c')).toBe('C');
+        expect(resolver.find('2026_03_01')).toBe('2026-03-01');
+        expect(resolver.find('my page')).toBe('My_Page');
+        // The outer link of a nested link names the page without the inner brackets
+        expect(resolver.find('[[Plant]] Foods')).toBe('Plant Foods');
+        for (const other of ['C#', 'C++', 'C!', '(c)', 'Plant Foods?']) {
+            expect(resolver.find(other), other).toBeUndefined();
+            expect(resolver.resolve(other), other).not.toBe(resolver.resolve(other.replace(/[^a-z ]/gi, '')));
+        }
+        expect(resolver.getMissingTargets().size).toBe(5);
+    });
+
+    it('leads no link to a page whose name differs by more than case and separators', () => {
+        const fold = (name: string) => name.toLowerCase().replace(/[\s_-]+/g, '-').replace(/^-|-$/g, '');
+        fc.assert(
+            fc.property(fc.uniqueArray(pageName, { minLength: 1, maxLength: 5, selector: (n) => n.toLowerCase() }), pageName, (names, target) => {
+                const resolver = new FileResolver(names.map((n) => `${n}.md`));
+                const found = resolver.find(target);
+                if (found !== undefined) expect(fold(found)).toBe(fold(target));
+                // A name of separators only has nothing left to match by
+                else if (fold(target) !== '') expect(names.map(fold)).not.toContain(fold(target));
+            }),
+            fuzz(2000),
         );
     });
 
