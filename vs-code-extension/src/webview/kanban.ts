@@ -51,16 +51,17 @@ function isImageFile(filename: string): boolean {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function esc(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+/** Text for HTML. Card files are written by hand too, so whatever a field holds is shown as text. */
+function esc(s: unknown): string {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 }
 
 function getInitials(name: string): string {
-    return name.split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('');
+    return String(name).split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('');
 }
 
-function formatIsoToDate(iso: string): string { return iso.slice(0, 10); }
+function formatIsoToDate(iso: string): string { return String(iso ?? '').slice(0, 10); }
 
 const ICON_CLOCK = '<svg class="inline-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/></svg>';
 const ICON_ARCHIVE = '<svg class="inline-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h12v2H2z"/><path d="M3 6v7a1 1 0 001 1h8a1 1 0 001-1V6"/><path d="M6.5 9h3"/></svg>';
@@ -109,94 +110,83 @@ function renderBoard(): void {
     if (!app) return;
 
     if (!state.boardSlug) {
+        closeModal();
+        pendingRemoval = null;
         app.innerHTML = `
             <div class="uninit-panel">
                 <div class="uninit-title">Kanban Board</div>
                 <div class="uninit-desc">No board is selected. Create or select a board to get started.</div>
                 <button class="uninit-btn" id="btn-select-board">Select Board</button>
             </div>`;
-        document.getElementById('btn-select-board')?.addEventListener('click', () => {
-            vscode.postMessage({ type: 'selectBoard' });
-        });
         return;
     }
 
-    const openModalId = modalCardId;
-    const savedLabels = [...modalLabels];
-    const savedMode = modalMode;
-    const pendingLabelInput = (document.getElementById('modal-label-input') as HTMLInputElement | null)?.value ?? '';
-    const savedAssignee = (document.getElementById('modal-assignee') as HTMLInputElement | null)?.value ?? '';
-    const savedPriority = (document.getElementById('modal-priority') as HTMLSelectElement | null)?.value ?? '';
-    const savedDueDate = (document.getElementById('modal-duedate') as HTMLInputElement | null)?.value ?? '';
-    const savedLane = (document.getElementById('modal-lane') as HTMLSelectElement | null)?.value ?? '';
-    const savedTitleInput = (document.getElementById('modal-title-input') as HTMLInputElement | null)?.value ?? '';
-    const savedDescription = (document.getElementById('modal-description') as HTMLTextAreaElement | null)?.value ?? '';
-    const savedWaiting = (document.getElementById('modal-waiting') as HTMLInputElement | null)?.checked ?? false;
-
-    app.innerHTML = buildBoardHtml();
-
-    if (openModalId || savedMode === 'create') {
-        if (savedMode === 'create') {
-            modalMode = 'create';
-            modalLabels = savedLabels;
-            document.getElementById('modal-backdrop')?.removeAttribute('hidden');
-            configureModalMode();
-            restoreCreateInputs(savedTitleInput, savedDescription, savedLane, savedPriority, savedAssignee, savedDueDate, pendingLabelInput, savedWaiting);
-            renderTags();
-        } else if (openModalId) {
-            const card = state.cards.find(c => c.id === openModalId);
-            if (card) {
-                modalCardId = openModalId;
-                modalLabels = savedLabels;
-                modalMode = 'edit';
-                document.getElementById('modal-backdrop')?.removeAttribute('hidden');
-                configureModalMode();
-                populateModal(card);
-                restoreEditInputs(savedDescription, savedAssignee, savedPriority, savedDueDate, savedLane, pendingLabelInput, savedWaiting);
-            } else {
-                modalCardId = null; modalLabels = [];
-            }
-        }
+    // The dialogs are drawn once and stay while the board under them is drawn again: a card
+    // changes elsewhere while a person types, and drawing the dialog again would take the
+    // caret, the focus, an open date picker and the list of suggestions from under them.
+    if (!document.getElementById('board-root')) {
+        app.innerHTML = `<div id="board-root"></div>${buildModalHtml()}${buildDiscardConfirmHtml()}${buildConfirmDialogHtml()}`;
+        initAutocomplete('modal-assignee', 'assignee-ac-dropdown', () => state.config.users ?? [], 'select');
+        initAutocomplete('modal-label-input', 'label-ac-dropdown', () => state.config.labels ?? [], 'add-tag');
     }
+    document.getElementById('board-root')!.innerHTML = buildBoardHtml();
+    syncModal();
 
     // A question about a card stays open while its card is there
-    if (pendingRemoval && !state.cards.some(c => c.id === pendingRemoval!.cardId)) { pendingRemoval = null; }
+    if (pendingRemoval && !state.cards.some(c => c.id === pendingRemoval!.cardId)) { hideRemoveConfirm(); }
     showRemoveConfirm();
 }
 
-function restoreCreateInputs(title: string, desc: string, lane: string, priority: string, assignee: string, dueDate: string, labelInput: string, waiting: boolean): void {
-    const titleEl = document.getElementById('modal-title-input') as HTMLInputElement | null;
-    if (titleEl) titleEl.value = title;
-    const descEl = document.getElementById('modal-description') as HTMLTextAreaElement | null;
-    if (descEl) descEl.value = desc;
-    const laneEl = document.getElementById('modal-lane') as HTMLSelectElement | null;
-    if (laneEl && lane) laneEl.value = lane;
-    const priorityEl = document.getElementById('modal-priority') as HTMLSelectElement | null;
-    if (priorityEl && priority) priorityEl.value = priority;
-    const assigneeEl = document.getElementById('modal-assignee') as HTMLInputElement | null;
-    if (assigneeEl) assigneeEl.value = assignee;
-    const dueDateEl = document.getElementById('modal-duedate') as HTMLInputElement | null;
-    if (dueDateEl) dueDateEl.value = dueDate;
-    const labelInputEl = document.getElementById('modal-label-input') as HTMLInputElement | null;
-    if (labelInputEl && labelInput) labelInputEl.value = labelInput;
-    const waitingEl = document.getElementById('modal-waiting') as HTMLInputElement | null;
-    if (waitingEl) waitingEl.checked = waiting;
-}
+/** The value of a dialog field, as the snapshot holds it. */
+type FieldId = 'modal-description' | 'modal-lane' | 'modal-priority' | 'modal-assignee' | 'modal-duedate';
+const FIELDS: Array<{ id: FieldId; key: 'description' | 'lane' | 'priority' | 'assignee' | 'dueDate'; of: (card: Card) => string }> = [
+    { id: 'modal-description', key: 'description', of: (card) => card.description ?? '' },
+    { id: 'modal-lane', key: 'lane', of: (card) => card.lane },
+    { id: 'modal-priority', key: 'priority', of: (card) => card.priority ?? 'none' },
+    { id: 'modal-assignee', key: 'assignee', of: (card) => card.assignee ?? '' },
+    { id: 'modal-duedate', key: 'dueDate', of: (card) => card.dueDate ?? '' },
+];
+const field = (id: string) => document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
+const sameLabels = (a: string[], b: string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
-/** Put back what is typed in the dialog, an emptied field too. */
-function restoreEditInputs(desc: string, assignee: string, priority: string, dueDate: string, lane: string, labelInput: string, waiting: boolean): void {
-    const set = (id: string, value: string) => {
-        const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
-        if (el) { el.value = value; }
-    };
-    set('modal-description', desc);
-    set('modal-assignee', assignee);
-    set('modal-priority', priority);
-    set('modal-duedate', dueDate);
-    if (lane) { set('modal-lane', lane); }
-    set('modal-label-input', labelInput);
-    const waitingEl = document.getElementById('modal-waiting') as HTMLInputElement | null;
-    if (waitingEl) { waitingEl.checked = waiting; }
+/**
+ * Bring the open dialog up to date with the board the host sent. A field the person has not
+ * changed takes the card's new value: saving the dialog must not put the old one back over a
+ * change made elsewhere. A field they have changed keeps what they typed.
+ */
+function syncModal(): void {
+    // The lanes may have been added to, renamed or moved
+    const laneEl = field('modal-lane') as HTMLSelectElement | null;
+    if (laneEl && [...laneEl.options].map(o => o.value).join('\n') !== state.config.lanes.join('\n')) {
+        const chosen = laneEl.value;
+        laneEl.innerHTML = buildLaneOptionsHtml();
+        if (state.config.lanes.includes(chosen)) { laneEl.value = chosen; }
+    }
+    if (modalMode !== 'edit' || !modalCardId || !modalSnapshot) { return; }
+    const card = state.cards.find(c => c.id === modalCardId);
+    // Deleted or archived elsewhere: there is nothing left to edit
+    if (!card) { closeModal(); return; }
+
+    const titleEl = document.getElementById('modal-card-title');
+    if (titleEl) titleEl.textContent = card.title;
+    for (const { id, key, of } of FIELDS) {
+        const el = field(id);
+        if (!el || el.value !== modalSnapshot[key]) { continue; }
+        el.value = of(card);
+        modalSnapshot[key] = el.value;
+    }
+    const waitingEl = field('modal-waiting') as HTMLInputElement | null;
+    if (waitingEl && waitingEl.checked === modalSnapshot.waiting) {
+        waitingEl.checked = card.waiting ?? false;
+        modalSnapshot.waiting = waitingEl.checked;
+    }
+    if (sameLabels(modalLabels, modalSnapshot.labels)) {
+        modalLabels = [...(card.labels ?? [])];
+        modalSnapshot.labels = [...modalLabels];
+        renderTags();
+    }
+    renderEntries(card);
+    renderAssets(card);
 }
 
 function buildBoardHtml(): string {
@@ -210,9 +200,6 @@ function buildBoardHtml(): string {
         <div class="board" id="board">
             ${lanes.map(lane => buildLaneHtml(lane, state.cards.filter(c => c.lane === lane))).join('')}
         </div>
-        ${buildModalHtml()}
-        ${buildDiscardConfirmHtml()}
-        ${buildConfirmDialogHtml()}
     `;
 }
 
@@ -259,7 +246,7 @@ function buildCardHtml(card: Card): string {
                 ${(card.labels?.length ?? 0) > 0 ? `<div class="card-labels">${(card.labels ?? []).map(l => `<span class="label-pill">${esc(l)}</span>`).join('')}</div>` : ''}
             </div>` : ''}
             <div class="card-footer">
-                <div class="card-date">${formatIsoToDate(card.updated)}</div>
+                <div class="card-date">${esc(formatIsoToDate(card.updated))}</div>
                 <div class="card-footer-actions">
                     ${entryCount > 0 ? `<span class="card-badge" title="${entryCount} entries">${ICON_ENTRY}${entryCount}</span>` : ''}
                     ${assetCount > 0 ? `<span class="card-badge" title="${assetCount} assets">${ICON_ATTACH}${assetCount}</span>` : ''}
@@ -269,9 +256,12 @@ function buildCardHtml(card: Card): string {
         </div>`;
 }
 
+function buildLaneOptionsHtml(): string {
+    return state.config.lanes.map(l => `<option value="${esc(l)}">${esc(displayLane(l))}</option>`).join('');
+}
+
 function buildModalHtml(): string {
-    const laneOptions = state.config.lanes
-        .map(l => `<option value="${esc(l)}">${esc(displayLane(l))}</option>`).join('');
+    const laneOptions = buildLaneOptionsHtml();
     return `
         <div class="modal-backdrop" id="modal-backdrop" hidden>
             <div class="modal" id="modal" role="dialog" aria-modal="true">
@@ -389,37 +379,39 @@ function setupEventListeners(): void {
 
 function handleClick(e: MouseEvent): void {
     const t = e.target as Element;
+    // A button is pressed by a click on its icon too
+    const id = (t.closest('button') as HTMLElement | null)?.id || (t as HTMLElement).id;
 
-    if ((t as HTMLElement).id === 'btn-new-card') { openCreateModal(); return; }
-    if ((t as HTMLElement).id === 'btn-add-lane') { vscode.postMessage({ type: 'addLane' }); return; }
-    if ((t as HTMLElement).id === 'btn-select-board') { vscode.postMessage({ type: 'selectBoard' }); return; }
-    if ((t as HTMLElement).id === 'modal-close') { tryCloseModal(); return; }
-    if ((t as HTMLElement).id === 'modal-cancel') { closeModal(); return; }
-    if ((t as HTMLElement).id === 'modal-discard-keep') { hideDiscardConfirm(); return; }
-    if ((t as HTMLElement).id === 'modal-discard-confirm') { hideDiscardConfirm(); closeModal(); return; }
-    if ((t as HTMLElement).id === 'modal-save') { saveModal(); return; }
-    if ((t as HTMLElement).id === 'btn-open-card-file') {
+    if (id === 'btn-new-card') { openCreateModal(); return; }
+    if (id === 'btn-add-lane') { vscode.postMessage({ type: 'addLane' }); return; }
+    if (id === 'btn-select-board') { vscode.postMessage({ type: 'selectBoard' }); return; }
+    if (id === 'modal-close') { tryCloseModal(); return; }
+    if (id === 'modal-cancel') { closeModal(); return; }
+    if (id === 'modal-discard-keep') { hideDiscardConfirm(); return; }
+    if (id === 'modal-discard-confirm') { hideDiscardConfirm(); closeModal(); return; }
+    if (id === 'modal-save') { saveModal(); return; }
+    if (id === 'btn-open-card-file') {
         if (modalCardId) { vscode.postMessage({ type: 'openCardFile', cardId: modalCardId }); closeModal(); }
         return;
     }
-    if ((t as HTMLElement).id === 'btn-add-label-tag') { addLabelTag(); return; }
-    if ((t as HTMLElement).id === 'btn-add-asset') {
+    if (id === 'btn-add-label-tag') { addLabelTag(); return; }
+    if (id === 'btn-add-asset') {
         if (modalCardId) { vscode.postMessage({ type: 'addAsset', cardId: modalCardId }); }
         return;
     }
 
     if (t.closest('#datepicker-toggle')) { toggleDatepicker(); return; }
     if (t.closest('#datepicker-clear')) { clearDatepicker(); return; }
-    if ((t as HTMLElement).id === 'datepicker-overlay-backdrop') {
+    if (id === 'datepicker-overlay-backdrop') {
         document.getElementById('datepicker-overlay')?.setAttribute('hidden', ''); return;
     }
     if (t.closest('#dp-prev')) { dpNavigate(-1); return; }
     if (t.closest('#dp-next')) { dpNavigate(1); return; }
     const dayBtn = t.closest('[data-dp-day]') as HTMLElement | null;
     if (dayBtn) { dpSelectDay(dayBtn.dataset.dpDay!); return; }
-    if ((t as HTMLElement).id === 'confirm-cancel') { hideRemoveConfirm(); return; }
-    if ((t as HTMLElement).id === 'confirm-remove') { confirmRemove(); return; }
-    if ((t as HTMLElement).id === 'confirm-backdrop') { hideRemoveConfirm(); return; }
+    if (id === 'confirm-cancel') { hideRemoveConfirm(); return; }
+    if (id === 'confirm-remove') { confirmRemove(); return; }
+    if (id === 'confirm-backdrop') { hideRemoveConfirm(); return; }
 
     const archiveBtn = t.closest('[data-archive-card-id]') as HTMLElement | null;
     if (archiveBtn) { e.stopPropagation(); askBeforeRemoving('archiveCard', archiveBtn.dataset.archiveCardId!); return; }
@@ -475,7 +467,11 @@ function handleKeydown(e: KeyboardEvent): void {
         if (overlay && !overlay.hasAttribute('hidden')) { overlay.setAttribute('hidden', ''); return; }
         const lightbox = document.querySelector('.lightbox-backdrop');
         if (lightbox) { lightbox.remove(); return; }
-        if (pendingRemoval) { hideRemoveConfirm(); } else { closeModal(); }
+        if (pendingRemoval) { hideRemoveConfirm(); return; }
+        // Escape answers the question that is open, and asks it before dropping what was typed
+        const discard = document.getElementById('modal-discard-backdrop');
+        if (discard && !discard.hasAttribute('hidden')) { hideDiscardConfirm(); return; }
+        if (isModalOpen()) { tryCloseModal(); }
         return;
     }
     if (e.key === 'Enter' && (e.target as Element).id === 'modal-label-input') { e.preventDefault(); addLabelTag(); return; }
@@ -589,14 +585,21 @@ function handleDrop(e: DragEvent): void {
     const cards = Array.from(laneCards.querySelectorAll('.card[data-card-id]')) as HTMLElement[];
     const cardIds = cards.map(c => c.dataset.cardId!).filter(id => id !== draggedCardId);
     const hoveredCard = t.closest('.card[data-card-id]') as HTMLElement | null;
+    // Where the card is now among the lane's other cards, when it is in this lane
+    const currentIndex = cards.findIndex(c => c.dataset.cardId === draggedCardId);
     let insertIndex = cardIds.length;
-    if (hoveredCard && hoveredCard.dataset.cardId !== draggedCardId) {
+    if (hoveredCard && hoveredCard.dataset.cardId === draggedCardId) {
+        insertIndex = currentIndex; // dropped on itself: it stays where it is
+    } else if (hoveredCard) {
         const idx = cardIds.indexOf(hoveredCard.dataset.cardId!);
         if (idx !== -1) {
             const rect = hoveredCard.getBoundingClientRect();
             insertIndex = e.clientY < rect.top + rect.height / 2 ? idx : idx + 1;
         }
     }
+    document.querySelectorAll('.lane-cards').forEach(el => el.classList.remove('cards-drag-over'));
+    // Dropped where it already is: nothing moved, so nothing is sent and no file is written
+    if (currentIndex !== -1 && insertIndex === currentIndex) { return; }
 
     let newSortOrder: number;
     if (cardIds.length === 0) newSortOrder = 1;
@@ -605,7 +608,6 @@ function handleDrop(e: DragEvent): void {
     else newSortOrder = (getCardSortOrder(cardIds[insertIndex - 1]) + getCardSortOrder(cardIds[insertIndex])) / 2;
 
     vscode.postMessage({ type: 'moveCard', cardId: draggedCardId, lane: targetLaneId, sortOrder: newSortOrder });
-    document.querySelectorAll('.lane-cards').forEach(el => el.classList.remove('cards-drag-over'));
 }
 
 // ── Modal ────────────────────────────────────────────────────────────────────
@@ -638,8 +640,9 @@ function openCreateModal(): void {
     if (dueDateEl) dueDateEl.value = '';
     const waitingEl = document.getElementById('modal-waiting') as HTMLInputElement | null;
     if (waitingEl) waitingEl.checked = false;
-    initAutocomplete('modal-assignee', 'assignee-ac-dropdown', () => state.config.users ?? [], 'select');
-    initAutocomplete('modal-label-input', 'label-ac-dropdown', () => state.config.labels ?? [], 'add-tag');
+    const labelEl = document.getElementById('modal-label-input') as HTMLInputElement | null;
+    if (labelEl) labelEl.value = '';
+    clearDateError();
     renderTags();
     captureModalSnapshot();
     titleInput?.focus();
@@ -688,15 +691,22 @@ function populateModal(card: Card): void {
     if (dueDateEl) dueDateEl.value = card.dueDate ?? '';
     const waitingEl = document.getElementById('modal-waiting') as HTMLInputElement | null;
     if (waitingEl) waitingEl.checked = card.waiting ?? false;
-    initAutocomplete('modal-assignee', 'assignee-ac-dropdown', () => state.config.users ?? [], 'select');
-    initAutocomplete('modal-label-input', 'label-ac-dropdown', () => state.config.labels ?? [], 'add-tag');
+    const labelEl = document.getElementById('modal-label-input') as HTMLInputElement | null;
+    if (labelEl) labelEl.value = '';
+    clearDateError();
     renderTags();
     renderEntries(card);
     renderAssets(card);
 }
 
+function isModalOpen(): boolean {
+    const backdrop = document.getElementById('modal-backdrop');
+    return !!backdrop && !backdrop.hasAttribute('hidden');
+}
+
 function closeModal(): void {
     document.getElementById('modal-backdrop')?.setAttribute('hidden', '');
+    document.getElementById('datepicker-overlay')?.setAttribute('hidden', '');
     hideDiscardConfirm();
     modalCardId = null; modalLabels = []; modalMode = 'edit'; modalSnapshot = null;
 }
@@ -727,7 +737,7 @@ function isModalDirty(): boolean {
         lane !== modalSnapshot.lane || priority !== modalSnapshot.priority ||
         assignee !== modalSnapshot.assignee || dueDate !== modalSnapshot.dueDate ||
         waiting !== (modalSnapshot.waiting ?? false) ||
-        JSON.stringify([...modalLabels].sort()) !== JSON.stringify([...modalSnapshot.labels].sort());
+        !sameLabels(modalLabels, modalSnapshot.labels);
 }
 
 function tryCloseModal(): void { isModalDirty() ? showDiscardConfirm() : closeModal(); }
@@ -755,12 +765,21 @@ function saveModal(): void {
             priority: priority === 'none' ? undefined : priority, assignee, labels, dueDate, waiting,
         });
     } else {
-        if (!modalCardId) return;
-        const description = ((document.getElementById('modal-description') as HTMLTextAreaElement).value ?? '').trim();
-        vscode.postMessage({
-            type: 'updateCardMeta', cardId: modalCardId, lane, description,
-            priority: priority === 'none' ? undefined : priority, assignee, labels, dueDate, waiting,
-        });
+        if (!modalCardId || !modalSnapshot) return;
+        // Only what the person changed, and null for a field they emptied. The card may have
+        // been changed elsewhere since the dialog opened, and the rest is not theirs to set.
+        const snapshot = modalSnapshot;
+        const changes: Record<string, unknown> = {};
+        const value = (id: FieldId) => field(id)?.value ?? '';
+        if (value('modal-lane') !== snapshot.lane) changes.lane = lane;
+        if (value('modal-description') !== snapshot.description) changes.description = value('modal-description').trim();
+        if (value('modal-priority') !== snapshot.priority) changes.priority = priority === 'none' ? null : priority;
+        if (value('modal-assignee') !== snapshot.assignee) changes.assignee = assignee ?? null;
+        if (value('modal-duedate') !== snapshot.dueDate) changes.dueDate = dueDate ?? null;
+        if (JSON.stringify(modalLabels) !== JSON.stringify(snapshot.labels)) changes.labels = labels ?? null;
+        if (Boolean(waiting) !== snapshot.waiting) changes.waiting = Boolean(waiting);
+        if (Object.keys(changes).length === 0) { closeModal(); return; }
+        vscode.postMessage({ type: 'updateCardMeta', cardId: modalCardId, ...changes });
     }
 
     if (assignee && !(state.config.users ?? []).includes(assignee)) vscode.postMessage({ type: 'addUser', name: assignee });
@@ -934,7 +953,7 @@ function initAutocomplete(inputId: string, dropdownId: string, getItems: () => s
         if (e.key === 'ArrowDown') { e.preventDefault(); acIndex = Math.min(acIndex + 1, options.length - 1); updateActive(options); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); acIndex = Math.max(acIndex - 1, 0); updateActive(options); }
         else if (e.key === 'Enter' && acIndex >= 0) { e.preventDefault(); e.stopPropagation(); const opt = options[acIndex] as HTMLElement | undefined; if (opt) selectItem(opt.dataset.acValue!); }
-        else if (e.key === 'Escape') hideDropdown();
+        else if (e.key === 'Escape') { e.stopPropagation(); hideDropdown(); } // the list, not the dialog under it
     }
     function updateActive(options: NodeListOf<Element>): void { options.forEach((el, i) => el.classList.toggle('autocomplete-option-active', i === acIndex)); }
     function handleDropdownClick(e: MouseEvent): void { const opt = (e.target as Element).closest('.autocomplete-option') as HTMLElement | null; if (opt) selectItem(opt.dataset.acValue!); }

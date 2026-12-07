@@ -1,6 +1,6 @@
 /**
  * Rules for the kanban webview, checked by Bombadil (`npm run verify:ui -- kanban`) on the
- * browser harness (test-webview/kanban.html), whose fake host answers as KanbanEditorPanel
+ * page KanbanEditorPanel itself builds (/test-webview/provider/kanban.html), whose fake host answers as KanbanEditorPanel
  * does. Bombadil clicks, types into the card dialog, presses keys, and drags cards and lanes.
  *
  * The rules: no uncaught exception or unhandled rejection; one question at a time; a card is

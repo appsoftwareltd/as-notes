@@ -4,11 +4,12 @@
  */
 import { BacklinkPanelProvider } from '../src/BacklinkPanelProvider';
 import { IndexService } from '../src/IndexService';
+import { KanbanEditorPanel } from '../src/KanbanEditorPanel';
 import { KanbanSidebarProvider } from '../src/KanbanSidebarProvider';
 import { SafeEditorPanel } from '../src/SafeEditorPanel';
 import { SafeLockedViewProvider } from '../src/SafeLockedViewProvider';
 import { MermaidWebviewManager } from '../src/inline-editor/mermaid/webview-manager';
-import { settings, webview } from './vscode-stub';
+import { settings, webview, window, workspace } from './vscode-stub';
 
 const none = () => ({ dispose() { } });
 const extensionUri = { path: '', fsPath: '' } as never;
@@ -38,6 +39,11 @@ async function backlinks(query: URLSearchParams): Promise<string> {
     return webview.html;
 }
 
+// The board panel watches the card files, which the stand-in for VS Code has no need of elsewhere.
+// (server.mjs adds the RelativePattern the watcher is made with.)
+const watcher = { onDidChange: none, onDidCreate: none, onDidDelete: none, dispose() { } };
+Object.assign(workspace, { createFileSystemWatcher: () => watcher });
+
 const view = () => ({ webview, onDidChangeVisibility: none, onDidDispose: none, visible: true }) as never;
 
 export async function render(name: string, query: URLSearchParams): Promise<string | null> {
@@ -45,6 +51,9 @@ export async function render(name: string, query: URLSearchParams): Promise<stri
     if (name === 'backlinks') { return backlinks(query); }
     if (name === 'kanban-sidebar') {
         new KanbanSidebarProvider({ extensionUri } as never, { onDidChange: none, getAll: () => [], currentBoard: '' } as never, { onDidChange: none, get: () => ({ lanes: [] }), listBoardsWithNames: async () => [] } as never).resolveWebviewView(view(), {} as never, {} as never);
+    } else if (name === 'kanban') {
+        const store = { kanbanRootUri: extensionUri, onDidChange: none, getAll: () => [], currentBoard: '', reload: async () => undefined };
+        KanbanEditorPanel.revive(window.createWebviewPanel() as never, extensionUri, store as never, { onDidChange: none, get: () => ({ name: '', lanes: [] }), reload: async () => undefined } as never);
     } else if (name === 'safe-locked') {
         new SafeLockedViewProvider(extensionUri, { getSafePath: () => undefined, getKeyFilePath: () => undefined } as never, () => true).resolveWebviewView(view());
     } else if (name === 'safe') {

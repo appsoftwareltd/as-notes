@@ -28,7 +28,7 @@ const PORT = Number(process.env.UI_PORT ?? 5291);
 const origin = `http://127.0.0.1:${PORT}`;
 
 const TARGETS = {
-    kanban: { path: '/test-webview/kanban.html', spec: 'scripts/ui-properties/kanban.ts' },
+    kanban: { path: '/test-webview/provider/kanban.html', spec: 'scripts/ui-properties/kanban.ts' },
     tasks: { path: '/test-webview/tasks.html', spec: 'scripts/ui-properties/tasks.ts', width: '420' },
     search: { path: '/test-webview/search.html', spec: 'scripts/ui-properties/search.ts', width: '420' },
     calendar: { path: '/test-webview/calendar.html', spec: 'scripts/ui-properties/calendar.ts', width: '420' },

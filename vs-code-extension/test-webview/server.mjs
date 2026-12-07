@@ -31,6 +31,18 @@ await esbuild.build({
     alias: { vscode: join(root, 'test-webview', 'vscode-stub.ts') },
     external: ['sql.js'],
     logLevel: 'error',
+    // The kanban board panel makes its file watchers with a RelativePattern, which the stand-in
+    // for VS Code does not have yet: it is added here until vscode-stub.ts exports one.
+    plugins: [{
+        name: 'vscode-stub-relative-pattern',
+        setup(build) {
+            build.onLoad({ filter: /[\\/]vscode-stub\.ts$/ }, async (args) => {
+                const source = await readFile(args.path, 'utf8');
+                const has = /export (class|const) RelativePattern\b/.test(source);
+                return { contents: has ? source : `${source}\nexport class RelativePattern { constructor(readonly base: unknown, readonly pattern: string) { } }\n`, loader: 'ts' };
+            });
+        },
+    }],
 });
 const { render } = require(bundle);
 
@@ -42,7 +54,7 @@ async function providerPage(name, query) {
     lastRender = rendered.catch(() => undefined);
     const html = await rendered;
     if (html === null) return null;
-    const host = name === 'safe' ? 'fake-safe-host.js' : 'fake-sidebar-hosts.js';
+    const host = { safe: 'fake-safe-host.js', kanban: 'fake-kanban-host.js' }[name] ?? 'fake-sidebar-hosts.js';
     const nonce = /script-src 'nonce-([^']+)'/.exec(html)?.[1];
     return html.replace('<head>', `<head><link rel="icon" href="data:,"><script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
 }
@@ -66,4 +78,4 @@ createServer(async (req, res) => {
     } catch {
         res.writeHead(404).end('not found');
     }
-}).listen(port, '127.0.0.1', () => console.log(`webview harness on http://127.0.0.1:${port}/test-webview/kanban.html`));
+}).listen(port, '127.0.0.1', () => console.log(`webview harness on http://127.0.0.1:${port}/test-webview/provider/kanban.html`));

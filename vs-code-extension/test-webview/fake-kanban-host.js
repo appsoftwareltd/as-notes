@@ -1,12 +1,17 @@
 /*
  * A stand-in for KanbanEditorPanel (src/KanbanEditorPanel.ts), the extension side of the kanban
- * webview. It keeps one board in memory, answers the webview's messages the way the panel does,
- * and sends the new state back after each change, as the panel does when its store changes.
+ * webview, on the page the panel itself builds (test-webview/render-providers.ts). It keeps one
+ * board in memory, answers the webview's messages the way the panel does, and sends the new
+ * state back after each change, as the panel does when its store changes: the cards in sort
+ * order, a card edit applied to the fields it names, a lane the board does not have refused.
  * Where the panel asks VS Code for input (a lane name, a confirmation), this host uses fixed
- * answers so no dialog opens.
+ * answers so no dialog opens. The panel's own handling is tested in
+ * src/test/KanbanEditorPanel.test.ts.
  *
  * Every message the webview sends is kept in window.__sent for tests to read.
  * window.__host.state is the board; window.__host.setState(s) replaces it and sends it.
+ * window.__host.externalChange() adds a card and externalEdit(id, fields) changes one, as a
+ * card file written outside the board does.
  */
 (function () {
     const PROTECTED = ['todo', 'done'];
@@ -34,7 +39,11 @@
     const host = {
         state: params.get('board') === 'none' ? { ...sampleBoard(), boardSlug: '' } : sampleBoard(),
         send() {
-            window.postMessage({ type: 'stateUpdate', state: JSON.parse(JSON.stringify(this.state)) }, '*');
+            const state = JSON.parse(JSON.stringify(this.state));
+            // As KanbanEditorPanel._sendState: by sort order, and by creation for a card that has none
+            const order = (c) => c.sortOrder ?? Date.parse(c.created);
+            state.cards.sort((a, b) => order(a) - order(b));
+            window.postMessage({ type: 'stateUpdate', state }, '*');
         },
         setState(next) {
             this.state = next;
@@ -54,8 +63,15 @@
             this.state.cards.push({ id: `ext-${counter}`, slug: `ext-${counter}`, title: `Added elsewhere ${counter}`, lane, created: now(), updated: now(), sortOrder: this.endOfLane(lane) });
             this.send();
         },
+        /** A card file changed outside the webview: some of its fields are different now. */
+        externalEdit(id, fields) {
+            const c = this.card(id);
+            if (c) Object.assign(c, { updated: now() }, fields);
+            this.send();
+        },
         handle(m) {
             const s = this.state;
+            const has = (field) => Object.prototype.hasOwnProperty.call(m, field);
             switch (m.type) {
                 case 'ready':
                     return this.send();
@@ -74,6 +90,7 @@
                 case 'moveCard': {
                     const c = this.card(m.cardId);
                     if (!c) return;
+                    if (!s.config.lanes.includes(m.lane)) return this.send();
                     if (typeof m.sortOrder === 'number') c.sortOrder = m.sortOrder;
                     c.lane = m.lane;
                     return this.send();
@@ -89,9 +106,13 @@
                 case 'updateCardMeta': {
                     const c = this.card(m.cardId);
                     if (!c) return;
-                    Object.assign(c, { priority: m.priority, assignee: m.assignee, labels: m.labels, dueDate: m.dueDate, waiting: m.waiting ? true : undefined });
+                    // The fields the message names, and null for one that was emptied
+                    for (const field of ['priority', 'assignee', 'labels', 'dueDate']) {
+                        if (has(field)) c[field] = m[field] ?? undefined;
+                    }
+                    if (has('waiting')) c.waiting = m.waiting ? true : undefined;
                     if (typeof m.description === 'string') c.description = m.description.trim();
-                    if (m.lane) c.lane = m.lane;
+                    if (has('lane') && s.config.lanes.includes(m.lane)) c.lane = m.lane;
                     return this.send();
                 }
                 case 'addLane': {
