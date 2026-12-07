@@ -36,24 +36,30 @@ export type HookResult = 'created' | 'appended' | 'exists' | 'updated' | 'no-git
  * detected without executing the file.
  *
  * The script:
- * 1. Finds all staged `.enc.md` files.
- * 2. For each, checks whether the first line starts with `ASNOTES_ENC_V1:`.
- * 3. Aborts the commit with a descriptive message if any are unencrypted.
+ * 1. Lists the staged files named `.enc.md`, in any case as `isEligibleFile` reads it:
+ *    added, copied, changed, renamed into place or changed in type. `core.quotePath` is off
+ *    so that a name with other than ASCII letters is listed as it is.
+ * 2. For each, reads the first line of **the staged blob** (`git cat-file`), which is what
+ *    the commit will hold. The file in the working folder may have been encrypted, decrypted
+ *    or deleted since it was staged.
+ * 3. Aborts the commit when that line does not start with `ASNOTES_ENC_V1:`, after a byte
+ *    order mark if the file has one. A blob that cannot be read blocks the commit too.
  */
 export function buildHookBlock(): string {
     const marker = ENCRYPTION_MARKER;
     return [
         HOOK_START_MARKER,
         '# AS Notes: prevent committing unencrypted .enc.md files',
-        'enc_files=$(git diff --cached --name-only --diff-filter=ACM | grep -E "\\.enc\\.md$")',
+        "asnotes_bom=$(printf '\\357\\273\\277')",
+        'enc_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -iE "\\.enc\\.md$")',
         'if [ -n "$enc_files" ]; then',
         '  while IFS= read -r f; do',
-        '    first_line=$(head -n 1 "$f" 2>/dev/null)',
+        '    first_line=$(git cat-file -p ":$f" 2>/dev/null | head -n 1)',
         `    case "$first_line" in`,
-        `      ${marker}*) ;;`,  // starts with marker — encrypted, OK
+        `      ${marker}*|"$asnotes_bom"${marker}*) ;;`,  // starts with marker — encrypted, OK
         '      *)',
         '        echo "AS Notes: commit blocked — unencrypted .enc.md file staged: $f"',
-        '        echo "Run \'AS Notes: Encrypt eligible notes (.enc.md)\' before committing."',
+        '        echo "Run \'AS Notes: Encrypt eligible notes (.enc.md)\', stage the file again, then commit."',
         '        exit 1',
         '        ;;',
         '    esac',
@@ -66,7 +72,31 @@ export function buildHookBlock(): string {
 }
 
 /**
- * Ensure the pre-commit hook at `<workspaceRoot>/.git/hooks/pre-commit`
+ * The folder git runs this repository's hooks from, or undefined when `workspaceRoot` is not
+ * the top of a working tree or has no hooks folder. In a linked worktree `.git` is a file that
+ * names the worktree's own git folder, and the hooks are those of the repository it belongs to.
+ * (A `core.hooksPath` setting is not read: with it set, git runs the hooks of another folder
+ * and this guard is not run.)
+ */
+function findHooksDir(workspaceRoot: string): string | undefined {
+    const dotGit = path.join(workspaceRoot, '.git');
+    let commonDir = dotGit;
+    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
+        const named = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+        if (!named) { return undefined; }
+        const gitDir = path.resolve(workspaceRoot, named[1].trim());
+        const commonFile = path.join(gitDir, 'commondir');
+        commonDir = fs.existsSync(commonFile)
+            ? path.resolve(gitDir, fs.readFileSync(commonFile, 'utf8').trim())
+            : gitDir;
+    }
+    const hooksDir = path.join(commonDir, 'hooks');
+    return fs.existsSync(hooksDir) ? hooksDir : undefined;
+}
+
+/**
+ * Ensure the pre-commit hook of the repository at `workspaceRoot`
+ * (`.git/hooks/pre-commit`, or the hooks of the repository a linked worktree belongs to)
  * contains the AS Notes encryption guard block.
  *
  * Returns:
@@ -77,12 +107,12 @@ export function buildHookBlock(): string {
  * - `'appended'` — hook file existed without the block; block appended to end
  */
 export function ensurePreCommitHook(workspaceRoot: string): HookResult {
-    const hooksDir = path.join(workspaceRoot, '.git', 'hooks');
-    if (!fs.existsSync(hooksDir)) {
+    const hooksDir = findHooksDir(workspaceRoot);
+    if (!hooksDir) {
         return 'no-git';
     }
 
-    const hookPath = path.join(workspaceRoot, HOOK_PATH_RELATIVE);
+    const hookPath = path.join(hooksDir, 'pre-commit');
     const block = buildHookBlock();
 
     if (!fs.existsSync(hookPath)) {
