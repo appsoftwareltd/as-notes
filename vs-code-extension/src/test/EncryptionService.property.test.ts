@@ -31,6 +31,20 @@ describe('encryption', () => {
         );
     });
 
+    it('reads an encrypted note that has a byte order mark and any line ending after it', () => {
+        fc.assert(
+            fc.property(note, fc.constantFrom('', '\uFEFF'), fc.constantFrom('', '\n', '\r\n'), (text, bom, tail) => {
+                // What an editor set to save with a byte order mark writes for an encrypted note
+                const onDisk = bom + encrypt(text, '', key) + tail;
+                expect(isEncrypted(onDisk)).toBe(true);
+                expect(decrypt(onDisk, '', key)).toBe(text);
+                // Plain text is plain text with a mark too, unless it starts with the marker
+                expect(isEncrypted(bom + text)).toBe(text.startsWith('ASNOTES_ENC_V1:'));
+            }),
+            fuzz(500),
+        );
+    });
+
     it('never encrypts the same text the same way twice', () => {
         fc.assert(
             fc.property(note, (text) => {

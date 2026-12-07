@@ -52,11 +52,20 @@ export function isEligibleFile(filePath: string): boolean {
     return filePath.toLowerCase().endsWith('.enc.md');
 }
 
+/** The byte order mark an editor may put first in a file (`files.encoding: utf8bom`, Notepad). */
+const BYTE_ORDER_MARK = '\uFEFF';
+
+function withoutByteOrderMark(content: string): string {
+    return content.startsWith(BYTE_ORDER_MARK) ? content.slice(BYTE_ORDER_MARK.length) : content;
+}
+
 /**
- * Returns true if the content is already encrypted (starts with the marker).
+ * Returns true if the content is already encrypted: it starts with the marker, after a byte
+ * order mark if it has one. Without that, an encrypted note saved with a mark would read as
+ * plaintext: "Decrypt" would refuse it and "Encrypt" would encrypt the ciphertext again.
  */
 export function isEncrypted(content: string): boolean {
-    return content.startsWith(ENCRYPTION_MARKER);
+    return withoutByteOrderMark(content).startsWith(ENCRYPTION_MARKER);
 }
 
 /**
@@ -118,7 +127,7 @@ export function decrypt(encryptedContent: string, passphrase: string, precompute
         );
     }
 
-    const encoded = encryptedContent.slice(ENCRYPTION_MARKER.length).trim();
+    const encoded = withoutByteOrderMark(encryptedContent).slice(ENCRYPTION_MARKER.length).trim();
     let packed: Buffer;
     try {
         packed = Buffer.from(encoded, 'base64url');

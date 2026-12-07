@@ -1923,14 +1923,7 @@ async function enterFullMode(
                     const encContent = EncryptionService.encrypt(content, passphrase, derivedKey);
                     if (openDoc) {
                         // Write back via WorkspaceEdit so the editor buffer stays in sync
-                        const fullRange = new vscode.Range(
-                            openDoc.positionAt(0),
-                            openDoc.positionAt(openDoc.getText().length),
-                        );
-                        const edit = new vscode.WorkspaceEdit();
-                        edit.replace(openDoc.uri, fullRange, encContent);
-                        await vscode.workspace.applyEdit(edit);
-                        await openDoc.save();
+                        await replaceDocumentTextAndSave(openDoc, encContent);
                     } else {
                         await vscode.workspace.fs.writeFile(fileUri, Buffer.from(encContent, 'utf-8'));
                     }
@@ -1981,14 +1974,7 @@ async function enterFullMode(
                         d => d.uri.fsPath === fileUri.fsPath,
                     );
                     if (openDoc) {
-                        const fullRange = new vscode.Range(
-                            openDoc.positionAt(0),
-                            openDoc.positionAt(openDoc.getText().length),
-                        );
-                        const edit = new vscode.WorkspaceEdit();
-                        edit.replace(openDoc.uri, fullRange, plaintext);
-                        await vscode.workspace.applyEdit(edit);
-                        await openDoc.save();
+                        await replaceDocumentTextAndSave(openDoc, plaintext);
                     } else {
                         await vscode.workspace.fs.writeFile(fileUri, Buffer.from(plaintext, 'utf-8'));
                     }
@@ -2125,14 +2111,13 @@ async function enterFullMode(
             }
             const derivedKey = EncryptionService.deriveKey(passphrase);
             const encContent = EncryptionService.encrypt(content, passphrase, derivedKey);
-            const fullRange = new vscode.Range(
-                editor.document.positionAt(0),
-                editor.document.positionAt(editor.document.getText().length),
-            );
-            const edit = new vscode.WorkspaceEdit();
-            edit.replace(editor.document.uri, fullRange, encContent);
-            await vscode.workspace.applyEdit(edit);
-            await editor.document.save();
+            try {
+                await replaceDocumentTextAndSave(editor.document, encContent);
+            } catch (err) {
+                logService.error('extension', `failed to encrypt ${editor.document.uri.fsPath}: ${formatLogError(err)}`);
+                vscode.window.showErrorMessage('AS Notes: The note could not be encrypted and saved. Check that it is encrypted before you commit or share it.');
+                return;
+            }
             vscode.window.showInformationMessage('AS Notes: Note encrypted.');
         }),
     );
@@ -2168,14 +2153,13 @@ async function enterFullMode(
             }
             const derivedKey = EncryptionService.deriveKey(passphrase);
             const plaintext = EncryptionService.decrypt(diskContent, passphrase, derivedKey);
-            const fullRange = new vscode.Range(
-                editor.document.positionAt(0),
-                editor.document.positionAt(editor.document.getText().length),
-            );
-            const edit = new vscode.WorkspaceEdit();
-            edit.replace(editor.document.uri, fullRange, plaintext);
-            await vscode.workspace.applyEdit(edit);
-            await editor.document.save();
+            try {
+                await replaceDocumentTextAndSave(editor.document, plaintext);
+            } catch (err) {
+                logService.error('extension', `failed to decrypt ${editor.document.uri.fsPath}: ${formatLogError(err)}`);
+                vscode.window.showErrorMessage('AS Notes: The note could not be decrypted and saved.');
+                return;
+            }
             vscode.window.showInformationMessage('AS Notes: Note decrypted.');
         }),
     );
@@ -3471,6 +3455,26 @@ function applyOutlinerFenceVerticalMove(
         }
         moveCursor();
     });
+}
+
+/**
+ * Replace the whole text of an open document and save it. Throws when VS Code does not apply
+ * the edit or does not save: the callers encrypt and decrypt notes, and must not say "encrypted"
+ * while the plain text is still in the file.
+ */
+async function replaceDocumentTextAndSave(document: vscode.TextDocument, text: string): Promise<void> {
+    const fullRange = new vscode.Range(
+        document.positionAt(0),
+        document.positionAt(document.getText().length),
+    );
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(document.uri, fullRange, text);
+    if (!(await vscode.workspace.applyEdit(edit))) {
+        throw new Error(`the text of ${path.basename(document.uri.fsPath)} could not be replaced`);
+    }
+    if (!(await document.save())) {
+        throw new Error(`${path.basename(document.uri.fsPath)} could not be saved`);
+    }
 }
 
 function isMarkdown(doc: vscode.TextDocument): boolean {
