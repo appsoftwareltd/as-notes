@@ -1,5 +1,5 @@
 /**
- * Rules for the search view (`npm run verify:ui -- search`), on test-webview/search.html, while
+ * Rules for the search view (`npm run verify:ui -- search`), on the page the view's own provider builds (/test-webview/provider/search.html), while
  * pages come and go.
  *
  * The list shows entries of the host that hold the typed text, at most 20 and none when it is

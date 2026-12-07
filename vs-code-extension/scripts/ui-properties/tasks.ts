@@ -1,5 +1,5 @@
 /**
- * Rules for the tasks view (`npm run verify:ui -- tasks`), on test-webview/tasks.html. The fake
+ * Rules for the tasks view (`npm run verify:ui -- tasks`), on the page the view's own provider builds (/test-webview/provider/tasks.html). The fake
  * provider ticks tasks, and another program changes them now and then.
  *
  * Once a tick's one second of grace is over, the list shows exactly the host's tasks that pass

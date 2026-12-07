@@ -29,9 +29,9 @@ const origin = `http://127.0.0.1:${PORT}`;
 
 const TARGETS = {
     kanban: { path: '/test-webview/provider/kanban.html', spec: 'scripts/ui-properties/kanban.ts' },
-    tasks: { path: '/test-webview/tasks.html', spec: 'scripts/ui-properties/tasks.ts', width: '420' },
-    search: { path: '/test-webview/search.html', spec: 'scripts/ui-properties/search.ts', width: '420' },
-    calendar: { path: '/test-webview/calendar.html', spec: 'scripts/ui-properties/calendar.ts', width: '420' },
+    tasks: { path: '/test-webview/provider/tasks.html', spec: 'scripts/ui-properties/tasks.ts', width: '420' },
+    search: { path: '/test-webview/provider/search.html', spec: 'scripts/ui-properties/search.ts', width: '420' },
+    calendar: { path: '/test-webview/provider/calendar.html', spec: 'scripts/ui-properties/calendar.ts', width: '420' },
     safe: { path: '/test-webview/provider/safe.html', query: '?save=300&key=1', spec: 'scripts/ui-properties/safe.ts', width: '900' },
     'safe-locked': { path: '/test-webview/provider/safe-locked.html', query: '?key=1', spec: 'scripts/ui-properties/sidebar.ts', width: '420' },
     'kanban-sidebar': { path: '/test-webview/provider/kanban-sidebar.html', spec: 'scripts/ui-properties/sidebar.ts', width: '420' },

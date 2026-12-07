@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Serves the webview harness pages (test-webview/*.html) and the built webview bundles
- * (dist/webview) on one port, for the Playwright suite and Bombadil:
+ * Serves the webview harness pages and the built webview bundles (dist/webview) on one port,
+ * for the Playwright suite and Bombadil:
  *
  *   node test-webview/server.mjs [port]     (default 5290)
  *
@@ -31,18 +31,6 @@ await esbuild.build({
     alias: { vscode: join(root, 'test-webview', 'vscode-stub.ts') },
     external: ['sql.js'],
     logLevel: 'error',
-    // The kanban board panel makes its file watchers with a RelativePattern, which the stand-in
-    // for VS Code does not have yet: it is added here until vscode-stub.ts exports one.
-    plugins: [{
-        name: 'vscode-stub-relative-pattern',
-        setup(build) {
-            build.onLoad({ filter: /[\\/]vscode-stub\.ts$/ }, async (args) => {
-                const source = await readFile(args.path, 'utf8');
-                const has = /export (class|const) RelativePattern\b/.test(source);
-                return { contents: has ? source : `${source}\nexport class RelativePattern { constructor(readonly base: unknown, readonly pattern: string) { } }\n`, loader: 'ts' };
-            });
-        },
-    }],
 });
 const { render, NOTES } = require(bundle);
 
@@ -54,11 +42,14 @@ async function providerPage(name, query) {
     lastRender = rendered.catch(() => undefined);
     const html = await rendered;
     if (html === null) return null;
-    const host = { safe: 'fake-safe-host.js', kanban: 'fake-kanban-host.js' }[name] ?? 'fake-sidebar-hosts.js';
+    const panel = ['tasks', 'search', 'calendar'].includes(name);
+    const host = { safe: 'fake-safe-host.js', kanban: 'fake-kanban-host.js' }[name] ?? (panel ? 'fake-panel-hosts.js' : 'fake-sidebar-hosts.js');
     const nonce = /script-src 'nonce-([^']+)'/.exec(html)?.[1];
+    // The three panel views share one fake host, which is told which view it serves
+    const view = panel ? `<script nonce="${nonce}">window.__view = ${JSON.stringify(name)};</script>` : '';
     // The backlinks panel's rules check each place against the sample notes it was made from
     const notes = name === 'backlinks' ? `<script nonce="${nonce}">window.__notes = ${JSON.stringify(NOTES).replace(/</g, '\\u003c')};</script>` : '';
-    return html.replace('<head>', `<head><link rel="icon" href="data:,">${notes}<script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
+    return html.replace('<head>', `<head><link rel="icon" href="data:,">${notes}${view}<script nonce="${nonce}" src="/test-webview/${host}"></script>`).replace('</head>', '<link rel="stylesheet" href="/test-webview/vscode-theme.css"></head>');
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.map': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };

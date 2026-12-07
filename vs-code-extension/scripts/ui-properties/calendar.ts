@@ -1,5 +1,5 @@
 /**
- * Rules for the calendar view (`npm run verify:ui -- calendar`), on test-webview/calendar.html,
+ * Rules for the calendar view (`npm run verify:ui -- calendar`), on the page the view's own provider builds (/test-webview/provider/calendar.html),
  * while journal entries come and go.
  *
  * The grid holds every day of the month in its title once, in order, under the right weekday;

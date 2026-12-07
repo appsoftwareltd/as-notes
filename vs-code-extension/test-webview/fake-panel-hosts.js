@@ -22,7 +22,8 @@
     ];
     const entries = [
         { label: 'Garden plan', detail: 'Projects/Garden plan.md', pagePath: 'Projects/Garden plan.md', pageFileName: 'Garden plan', kind: 'page' },
-        { label: 'Seed catalogue', detail: 'alias of Garden plan', pagePath: 'Projects/Garden plan.md', pageFileName: 'Garden plan', kind: 'alias' },
+        // As SearchPanelProvider sends an alias: the page it leads to, under the file name the alias makes
+        { label: 'Seed catalogue', detail: '→ Garden plan', pagePath: 'Projects/Garden plan.md', pageFileName: 'Seed catalogue', kind: 'alias' },
         { label: 'Reading list', detail: 'Reading list.md', pagePath: 'Reading list.md', pageFileName: 'Reading list', kind: 'page' },
         { label: 'Supplier contacts', detail: 'not yet written', pagePath: '', pageFileName: 'Supplier contacts', kind: 'forward' },
     ];
@@ -45,7 +46,6 @@
         },
     };
 
-    window.__INITIAL_FILTER_STATE__ = undefined;
     window.__cspViolation = null;
     document.addEventListener('securitypolicyviolation', (e) => { if (!e.blockedURI.startsWith('data')) window.__cspViolation = `${e.violatedDirective} ${e.blockedURI}`; });
     window.__sent = [];

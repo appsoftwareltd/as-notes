@@ -8,8 +8,11 @@ import { KanbanEditorPanel } from '../src/KanbanEditorPanel';
 import { KanbanSidebarProvider } from '../src/KanbanSidebarProvider';
 import { SafeEditorPanel } from '../src/SafeEditorPanel';
 import { SafeLockedViewProvider } from '../src/SafeLockedViewProvider';
+import { CalendarPanelProvider } from '../src/CalendarPanelProvider';
+import { SearchPanelProvider } from '../src/SearchPanelProvider';
+import { TaskPanelProvider } from '../src/TaskPanelProvider';
 import { MermaidWebviewManager } from '../src/inline-editor/mermaid/webview-manager';
-import { settings, webview, window, workspace } from './vscode-stub';
+import { settings, webview, window } from './vscode-stub';
 
 const none = () => ({ dispose() { } });
 const extensionUri = { path: '', fsPath: '' } as never;
@@ -39,10 +42,20 @@ async function backlinks(query: URLSearchParams): Promise<string> {
     return webview.html;
 }
 
-// The board panel watches the card files, which the stand-in for VS Code has no need of elsewhere.
-// (server.mjs adds the RelativePattern the watcher is made with.)
-const watcher = { onDidChange: none, onDidCreate: none, onDidDelete: none, dispose() { } };
-Object.assign(workspace, { createFileSystemWatcher: () => watcher });
+/**
+ * What the extension's context gives a panel view. The tasks view reads its saved filters from
+ * the workspace state: `?groupBy=priority&showTodoOnly=0&waitingOnly=1` stand for saved ones.
+ */
+function context(query: URLSearchParams) {
+    const saved: Record<string, unknown> = {};
+    if (query.has('groupBy')) { saved['as-notes.taskFilter.groupBy'] = query.get('groupBy'); }
+    if (query.has('showTodoOnly')) { saved['as-notes.taskFilter.showTodoOnly'] = query.get('showTodoOnly') === '1'; }
+    if (query.has('waitingOnly')) { saved['as-notes.taskFilter.waitingOnly'] = query.get('waitingOnly') === '1'; }
+    return { extensionUri, workspaceState: { get: (key: string, fallback: unknown) => saved[key] ?? fallback, update: async () => undefined } } as never;
+}
+
+/** An index that is not open: the fake host sends the view its sample data. */
+const closedIndex = { isOpen: false } as never;
 
 const view = () => ({ webview, onDidChangeVisibility: none, onDidDispose: none, visible: true }) as never;
 
@@ -58,6 +71,12 @@ export async function render(name: string, query: URLSearchParams): Promise<stri
         new SafeLockedViewProvider(extensionUri, { getSafePath: () => undefined, getKeyFilePath: () => undefined } as never, () => true).resolveWebviewView(view());
     } else if (name === 'safe') {
         SafeEditorPanel.open(`entry-${Math.random()}`, { isUnlocked: false, onDidChangeState: none } as never, {} as never, {} as never, extensionUri);
+    } else if (name === 'tasks') {
+        new TaskPanelProvider(context(query), closedIndex).resolveWebviewView(view(), {} as never, {} as never);
+    } else if (name === 'search') {
+        new SearchPanelProvider(context(query), closedIndex).resolveWebviewView(view(), {} as never, {} as never);
+    } else if (name === 'calendar') {
+        new CalendarPanelProvider(context(query)).resolveWebviewView(view(), {} as never, {} as never);
     } else if (name === 'mermaid') {
         return new MermaidWebviewManager().getWebviewContent(webview as never, extensionUri);
     } else {

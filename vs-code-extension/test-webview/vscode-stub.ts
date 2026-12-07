@@ -14,9 +14,14 @@ export const webview = {
     onDidReceiveMessage: () => ({ dispose() { } }),
     postMessage: async () => true,
 };
+export class RelativePattern { constructor(readonly base: unknown, readonly pattern: string) { } }
+const never = () => ({ dispose() { } });
 export const workspace = {
     getConfiguration: () => ({ get: (name: string, fallback: unknown) => settings[name] ?? fallback }),
     fs: { stat: async () => ({}) },
+    workspaceFolders: undefined,
+    /** A watcher that never reports a change: the harness has no files. */
+    createFileSystemWatcher: () => ({ onDidChange: never, onDidCreate: never, onDidDelete: never, dispose() { } }),
 };
 export const settings: Record<string, unknown> = {};
 export const window = {
