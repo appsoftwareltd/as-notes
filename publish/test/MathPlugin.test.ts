@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import MarkdownIt from 'markdown-it';
-import { mathPlugin, parseMathDelimiters } from '../src/MathPlugin.js';
+import { mathPlugin, mathSpanAt } from '../src/MathPlugin.js';
 import { mermaidPlugin } from '../src/MermaidPlugin.js';
 
 function render(markdown: string): string {
@@ -9,10 +9,23 @@ function render(markdown: string): string {
     return md.render(markdown);
 }
 
-describe('parseMathDelimiters', () => {
+/** A line as the plugin reads it: text, inline math and display math, in order. */
+function parts(markdown: string): { type: string; content: string }[] {
+    const md = new MarkdownIt({ html: true });
+    md.use(mathPlugin);
+    const out: { type: string; content: string }[] = [];
+    for (const token of md.parseInline(markdown, {})[0]!.children ?? []) {
+        const type = token.type === 'math_inline' ? (token.markup === '$$' ? 'display' : 'inline') : 'text';
+        const last = out[out.length - 1];
+        if (type === 'text' && last?.type === 'text') last.content += token.content;
+        else out.push({ type, content: token.content });
+    }
+    return out;
+}
+
+describe('math in a line of markdown', () => {
     it('should parse inline math', () => {
-        const parts = parseMathDelimiters('the value is $x + 1$ here');
-        expect(parts).toEqual([
+        expect(parts('the value is $x + 1$ here')).toEqual([
             { type: 'text', content: 'the value is ' },
             { type: 'inline', content: 'x + 1' },
             { type: 'text', content: ' here' },
@@ -20,31 +33,28 @@ describe('parseMathDelimiters', () => {
     });
 
     it('should parse display math', () => {
-        const parts = parseMathDelimiters('$$E = mc^2$$');
-        expect(parts).toEqual([
+        expect(parts('$$E = mc^2$$')).toEqual([
             { type: 'display', content: 'E = mc^2' },
         ]);
     });
 
-    it('should handle escaped dollar signs', () => {
-        const parts = parseMathDelimiters('price is \\$5 and $x$');
-        expect(parts).toEqual([
-            { type: 'text', content: 'price is \\$5 and ' },
+    it('should read an escaped dollar sign as a dollar sign', () => {
+        // The source has a backslash before the first dollar: markdown shows "$5", and it opens no math
+        expect(parts('price is \\$5 and $x$')).toEqual([
+            { type: 'text', content: 'price is $5 and ' },
             { type: 'inline', content: 'x' },
         ]);
     });
 
     it('should ignore empty math regions', () => {
         // Whitespace-only content between delimiters is not treated as math
-        const parts = parseMathDelimiters('a $  $ b');
-        expect(parts).toEqual([
+        expect(parts('a $  $ b')).toEqual([
             { type: 'text', content: 'a $  $ b' },
         ]);
     });
 
     it('should handle multiple inline math regions', () => {
-        const parts = parseMathDelimiters('$a$ and $b$');
-        expect(parts).toEqual([
+        expect(parts('$a$ and $b$')).toEqual([
             { type: 'inline', content: 'a' },
             { type: 'text', content: ' and ' },
             { type: 'inline', content: 'b' },
@@ -52,8 +62,7 @@ describe('parseMathDelimiters', () => {
     });
 
     it('should handle mixed inline and display math', () => {
-        const parts = parseMathDelimiters('inline $x$ then $$y$$');
-        expect(parts).toEqual([
+        expect(parts('inline $x$ then $$y$$')).toEqual([
             { type: 'text', content: 'inline ' },
             { type: 'inline', content: 'x' },
             { type: 'text', content: ' then ' },
@@ -62,17 +71,44 @@ describe('parseMathDelimiters', () => {
     });
 
     it('should return text-only for strings without dollar signs', () => {
-        const parts = parseMathDelimiters('no math here');
-        expect(parts).toEqual([
+        expect(parts('no math here')).toEqual([
             { type: 'text', content: 'no math here' },
         ]);
     });
 
     it('should handle unmatched single dollar sign', () => {
-        const parts = parseMathDelimiters('price is $5 but no closing');
-        expect(parts).toEqual([
+        expect(parts('price is $5 but no closing')).toEqual([
             { type: 'text', content: 'price is $5 but no closing' },
         ]);
+    });
+
+    it('should not read math across a line break', () => {
+        expect(parts('costs $5 today\nand $6 tomorrow').some((part) => part.type !== 'text')).toBe(false);
+    });
+
+    it('should give KaTeX the LaTeX as it is written, with its backslashes, stars and underscores', () => {
+        expect(parts('$\\{a, b\\}$ and $50\\%$ and $a*b*c$ and $x_1 + x_2$ and $a \\$ b$')).toEqual([
+            { type: 'inline', content: '\\{a, b\\}' },
+            { type: 'text', content: ' and ' },
+            { type: 'inline', content: '50\\%' },
+            { type: 'text', content: ' and ' },
+            { type: 'inline', content: 'a*b*c' },
+            { type: 'text', content: ' and ' },
+            { type: 'inline', content: 'x_1 + x_2' },
+            { type: 'text', content: ' and ' },
+            { type: 'inline', content: 'a \\$ b' },
+        ]);
+    });
+});
+
+describe('mathSpanAt', () => {
+    it('finds the span that starts at a position, and nothing elsewhere', () => {
+        expect(mathSpanAt('a $x$ b', 2)).toEqual({ content: 'x', display: false, end: 5 });
+        expect(mathSpanAt('a $$ x $$ b', 2)).toEqual({ content: 'x', display: true, end: 9 });
+        expect(mathSpanAt('a $x$ b', 0)).toBeNull();
+        expect(mathSpanAt('a $x b', 2)).toBeNull();
+        // Within the limit it is given
+        expect(mathSpanAt('$x$', 0, 2)).toBeNull();
     });
 });
 
@@ -153,19 +189,57 @@ describe('MathPlugin', () => {
     });
 
     describe('error handling', () => {
-        it('should render invalid LaTeX with error class', () => {
-            // KaTeX with throwOnError: false renders best-effort or error span
-            const html = render('$\\invalid_command_xyz$');
-            // Should still render something (KaTeX handles unknown commands gracefully)
-            expect(html).toBeTruthy();
+        it('should show LaTeX that cannot be parsed as its source, marked as an error', () => {
+            const html = render('Before $\\frac{a$ after');
+            expect(html).toMatch(/^<p>Before <span class="katex-error" title="ParseError: [^"]*"[^>]*>\\frac\{a<\/span> after<\/p>\n$/);
+        });
+
+        it('should show an unknown command in the error colour, and the rest of the expression', () => {
+            const html = render('$\\unknowncommand + x$');
+            expect(html).toContain('class="katex"');
+            expect(html).toContain('<mstyle mathcolor="#cc0000"><mtext>\\unknowncommand</mtext></mstyle>');
         });
     });
 
     describe('escaped dollar signs', () => {
         it('should not treat escaped \\$ as math delimiters', () => {
-            const html = render('The price is \\$5.');
-            expect(html).not.toContain('katex');
-            expect(html).toContain('$5');
+            // Two escaped dollars: with one, there is nothing that could be math
+            const html = render('Price is \\$5 and \\$10 today.');
+            expect(html).toBe('<p>Price is $5 and $10 today.</p>\n');
+        });
+
+        it('should keep an escaped dollar inside math', () => {
+            const html = render('$a \\$ b$');
+            expect(html).toContain('class="katex"');
+            expect(html).toContain('<annotation encoding="application/x-tex">a \\$ b</annotation>');
+        });
+    });
+
+    describe('what is not math', () => {
+        it('should leave a dollar sign in a raw HTML attribute alone', () => {
+            const html = render('<span title="from $5 to $10">cheap</span>');
+            expect(html).toBe('<p><span title="from $5 to $10">cheap</span></p>\n');
+        });
+
+        it('should leave dollar signs in a code span alone', () => {
+            expect(render('Run `echo $HOME $PATH` now')).toBe('<p>Run <code>echo $HOME $PATH</code> now</p>\n');
+        });
+
+        it('should read math before emphasis', () => {
+            const html = render('$a*b*c$');
+            expect(html).not.toContain('<em>');
+            expect(html).toContain('<annotation encoding="application/x-tex">a*b*c</annotation>');
+        });
+
+        it('should keep the braces and the percent sign of the LaTeX', () => {
+            expect(render('$\\{a, b\\}$')).toContain('<annotation encoding="application/x-tex">\\{a, b\\}</annotation>');
+            expect(render('$50\\%$')).toContain('<annotation encoding="application/x-tex">50\\%</annotation>');
+        });
+
+        it('should render math inside the text of a link and inside brackets', () => {
+            // markdown-it reads ahead over a link label; a rule that does not move there stops the page
+            expect(render('[see $x$ here](https://example.com)')).toContain('class="katex"');
+            expect(render('[note: $x$ and $y$]')).toContain('class="katex"');
         });
     });
 

@@ -124,111 +124,75 @@ export function mathPlugin(md: any): void {
     };
 
     // --- 3. Inline and display math via $ and $$ delimiters ---
+    //
+    // An inline rule, ahead of markdown-it's escape rule, reads math from the source as it is
+    // written. The LaTeX reaches KaTeX with its backslashes (`\{`, `\%`) and its `*` and `_`,
+    // `\$` is a dollar sign because the escape rule takes it first, and a `$` inside raw HTML
+    // or a code span is never looked at.
 
-    md.core.ruler.push('math_replace', (state: any) => {
-        for (const token of state.tokens) {
-            if (token.type !== 'inline' || !token.children) continue;
+    md.inline.ruler.before('escape', 'math_inline', (state: any, silent: boolean) => {
+        const span = mathSpanAt(state.src, state.pos, state.posMax);
+        if (!span) return false;
 
-            const newChildren: any[] = [];
-            for (const child of token.children) {
-                if (child.type !== 'text' && child.type !== 'html_inline') {
-                    newChildren.push(child);
-                    continue;
-                }
-
-                const src = child.content;
-
-                // Quick check: skip tokens that don't contain $
-                if (!src.includes('$')) {
-                    newChildren.push(child);
-                    continue;
-                }
-
-                const parts = parseMathDelimiters(src);
-                if (parts.length === 1 && parts[0].type === 'text') {
-                    newChildren.push(child);
-                    continue;
-                }
-
-                for (const part of parts) {
-                    const tok = new state.Token(
-                        part.type === 'text' ? child.type : 'html_inline',
-                        '',
-                        0,
-                    );
-                    tok.content = part.type === 'text'
-                        ? part.content
-                        : renderMath(part.content, part.type === 'display');
-                    newChildren.push(tok);
-                }
-            }
-            token.children = newChildren;
+        if (!silent) {
+            const token = state.push('math_inline', '', 0);
+            token.content = span.content;
+            token.markup = span.display ? '$$' : '$';
         }
+        // Move past the match in silent mode too: markdown-it throws on a rule that says yes and stays
+        state.pos = span.end;
+        return true;
     });
+
+    md.renderer.rules.math_inline = (tokens: any[], idx: number) => {
+        return renderMath(tokens[idx].content, tokens[idx].markup === '$$');
+    };
 }
 
-interface MathPart {
-    type: 'text' | 'inline' | 'display';
+export interface MathSpan {
+    /** The LaTeX between the delimiters, without the spaces at its ends. */
     content: string;
+    /** True for `$$...$$`, false for `$...$`. */
+    display: boolean;
+    /** The position after the closing delimiter. */
+    end: number;
 }
 
 /**
- * Parse a text string, extracting inline ($...$) and display ($$...$$) math regions.
- * Escaped \$ are treated as literal dollar signs.
- * Empty/whitespace-only math regions are not treated as math.
+ * The math that starts at `pos` in markdown source: `$$...$$` (display) or `$...$` (inline),
+ * closed on the same line. Null when `pos` is not at a `$`, the delimiter never closes, or there
+ * is only white space between the delimiters. A `\$` does not close a span.
  */
-export function parseMathDelimiters(src: string): MathPart[] {
-    const parts: MathPart[] = [];
-    let i = 0;
-    let textStart = 0;
+export function mathSpanAt(src: string, pos: number, max: number = src.length): MathSpan | null {
+    if (src[pos] !== '$' || isEscaped(src, pos)) return null;
+    const newline = src.indexOf('\n', pos);
+    const lineEnd = newline === -1 || newline > max ? max : newline;
 
-    while (i < src.length) {
-        if (src[i] === '$' && !isEscaped(src, i)) {
-            // Try display math first ($$...$$)
-            if (i + 1 < src.length && src[i + 1] === '$') {
-                const closeIdx = findClosingDouble(src, i + 2);
-                if (closeIdx !== -1) {
-                    const content = src.slice(i + 2, closeIdx);
-                    if (content.trim().length > 0) {
-                        if (i > textStart) {
-                            parts.push({ type: 'text', content: src.slice(textStart, i) });
-                        }
-                        parts.push({ type: 'display', content: content.trim() });
-                        i = closeIdx + 2;
-                        textStart = i;
-                        continue;
-                    }
-                }
-            }
-
-            // Try inline math ($...$)
-            const closeIdx = findClosingSingle(src, i + 1);
-            if (closeIdx !== -1) {
-                const content = src.slice(i + 1, closeIdx);
-                if (content.trim().length > 0) {
-                    if (i > textStart) {
-                        parts.push({ type: 'text', content: src.slice(textStart, i) });
-                    }
-                    parts.push({ type: 'inline', content: content.trim() });
-                    i = closeIdx + 1;
-                    textStart = i;
-                    continue;
-                }
+    // Try display math first ($$...$$)
+    if (src[pos + 1] === '$') {
+        const close = findClosingDouble(src, pos + 2, lineEnd);
+        if (close !== -1) {
+            const content = src.slice(pos + 2, close).trim();
+            if (content.length > 0) {
+                return { content, display: true, end: close + 2 };
             }
         }
-        i++;
     }
 
-    if (textStart < src.length) {
-        parts.push({ type: 'text', content: src.slice(textStart) });
+    // Try inline math ($...$)
+    const close = findClosingSingle(src, pos + 1, lineEnd);
+    if (close !== -1) {
+        const content = src.slice(pos + 1, close).trim();
+        if (content.length > 0) {
+            return { content, display: false, end: close + 1 };
+        }
     }
-
-    return parts;
+    return null;
 }
 
-/** Find the next unescaped `$$` starting from `start`. */
-function findClosingDouble(src: string, start: number): number {
-    for (let i = start; i < src.length - 1; i++) {
+/** Find the next unescaped `$$` from `start`, before `end`. */
+function findClosingDouble(src: string, start: number, end: number): number {
+    for (let i = start; i < end - 1; i++) {
         if (src[i] === '$' && src[i + 1] === '$' && !isEscaped(src, i)) {
             return i;
         }
@@ -236,12 +200,12 @@ function findClosingDouble(src: string, start: number): number {
     return -1;
 }
 
-/** Find the next unescaped `$` starting from `start`, ensuring it's not `$$`. */
-function findClosingSingle(src: string, start: number): number {
-    for (let i = start; i < src.length; i++) {
+/** Find the next unescaped `$` from `start`, before `end`, that is not part of `$$`. */
+function findClosingSingle(src: string, start: number, end: number): number {
+    for (let i = start; i < end; i++) {
         if (src[i] === '$' && !isEscaped(src, i)) {
             // If followed by another $, it's a double delimiter - skip
-            if (i + 1 < src.length && src[i + 1] === '$') {
+            if (i + 1 < end && src[i + 1] === '$') {
                 continue;
             }
             return i;
