@@ -8,7 +8,8 @@ description: "Use when working with the AS Notes VS Code extension - a Personal 
 AS Notes turns VS Code into a PKMS. Activates when `.asnotes/` exists at the workspace root.
 
 - VS Code Marketplace: `appsoftwareltd.as-notes`
-- Docs: https://docs.asnotes.appsoftware.com
+- Docs: https://docs.asnotes.io
+- Format: https://docs.asnotes.io/as-notes-format.html is the full description of how notes are named, linked and written. An initialised workspace holds the same text at `.asnotes/as-notes-format.md`, and its `AGENTS.md` points there. Where this skill and that page differ, the page is right.
 - Demo: https://github.com/appsoftwareltd/as-notes-demo-notes
 
 ---
@@ -27,8 +28,8 @@ If you need more detail on the workings of AS Notes than you find included in th
 - Omit `.md` in wikilinks: `[[My Page]]` not `[[My Page.md]]`
 - Name note files in title case with spaces - `Note Name.md`, not `note-name.md`. See [Note File Naming](#note-file-naming)
 - `title:` is publish-only display text; it cannot name or find a note. `aliases:` can, but never in a tree you publish - the publish tool ignores aliases
-- Use task tags (`#P1`, `#D-YYYY-MM-DD`, etc.) inline on task lines - do not invent new tag formats
-- In outliner mode every line must start with `- `; use indentation for hierarchy
+- Put task tags (`#P1`, `#D-YYYY-MM-DD`, etc.) straight after the checkbox, before the task's text - do not invent new tag formats
+- In an outline, start each line with `- ` and nest with spaces (2 for each level unless `as-notes.outlinerIndentSize` says otherwise)
 - When the user's notes may be published as a static HTML site, ensure wikilinks and structure are clean - the `publish` tool converts them to relative `.html` links
 - See [Writing Notes in AS Notes Format](#writing-notes-in-as-notes-format) for templates
 
@@ -51,8 +52,8 @@ published URL all resolve against it.
   `document-editor.md`, so `[[Document Editor]]` reads as English in a sentence.
 - **Letters, digits, spaces and hyphens only.** Reword rather than substitute:
   `Sync: Overview` → `Sync Overview`, `Import & Export` → `Import And Export`.
-- **Exceptions:** `index.md` stays lowercase (publish matches it case-sensitively); journals,
-  kanban cards and any numbered or dated files keep their sortable prefix.
+- **Exceptions:** `index.md`, the published home page, is lowercase by convention (publish finds
+  it in any case); journals, kanban cards and any numbered or dated files keep their sortable prefix.
 
 Casing never breaks a link - index and publish resolver both match case-insensitively. Word
 boundaries and punctuation do. Renaming `local-folders.md` → `Local Folders.md` keeps the
@@ -60,9 +61,10 @@ published URL (`slugify` maps spaces and `-` alike) but orphans every `[[local-f
 renaming from the VS Code explorer rewrites wikilinks, plain markdown links it does not.
 
 Punctuation vanishes silently. `slugify` strips everything outside `[a-z0-9-]`, so
-`Import & Export.md` and `Import Export.md` both publish to `import-export.html`, one
-overwriting the other unwarned. `/ ? < > \ : * | "` become `_` in the file a wikilink targets;
-`[` `]` break wikilink parsing.
+`Import & Export.md` and `Import Export.md` both come to `import-export`. Neither overwrites the
+other: one is published as `import-export.html` and the other as `import-export-<8 hex digits>.html`,
+an address nobody will guess. `/ ? < > \ : * | "` become `_` in the file a wikilink targets, so
+`[[Guides/Setup]]` means the file `Guides_Setup.md` and is never a path; `[` `]` break wikilink parsing.
 
 | | Read by | Affects |
 |---|---|---|
@@ -131,7 +133,7 @@ aliases:
 
 # Page Title
 
-Link to [[Page Name]] or [[Subfolder/Topic]].
+Link to [[Page Name]] by its name alone, whichever folder it is in.
 Nested wikilinks: [[Specific [[Topic]] Details]].
 ```
 
@@ -144,18 +146,19 @@ Nested wikilinks: [[Specific [[Topic]] Details]].
 ```markdown
 - [ ] Plain task
 - [ ] #P1 Critical
-- [ ] #P2 #W Waiting on approval #D-2026-03-20
-- [ ] #P3 Low priority #C-2026-03-15
+- [ ] #P2 #W #D-2026-03-20 Waiting on approval
+- [x] #P3 #C-2026-03-15 Low priority, completed
 - [x] Completed task
 ```
 
-- Tags appear anywhere; stripped from display text
-- Only first priority tag (`#P1`–`#P9`) is used
-- `#W` toggles; dates must be `YYYY-MM-DD`
+- A task line is `-` or `*`, a space, `[ ]` or `[x]`, a space, then the text. `+ [ ]` and `1. [ ]` are not listed in the Tasks panel
+- Tags go straight after the checkbox, before the text, with a space between each. A tag after the first word of the text is read as text
+- The tags are `#P1`, `#P2`, `#P3` (priority), `#W` (waiting), `#D-YYYY-MM-DD` (due) and `#C-YYYY-MM-DD` (completed), written exactly so. Of two of one kind, the first counts
+- Tags are stripped from the text shown in the Tasks panel
 
 ### Daily journal entry
 
-File: `journals/2026_03_15.md` (folder configurable via `as-notes.journalFolder`)
+File: `journals/2026-03-15.md` (folder configurable via `as-notes.journalFolder`). A workspace from an older release may hold `2026_03_15.md` files: keep the form the folder uses.
 
 ```markdown
 # 2026-03-15
@@ -170,37 +173,40 @@ Discussed [[Team Meeting]] outcomes with [[Alice]].
 
 ### Outliner-mode page
 
-Every line begins with `- `. Structure with indentation:
+Each line begins with `- `, nested by indentation: 2 spaces for each level unless `as-notes.outlinerIndentSize` says otherwise. Outliner mode changes how keys act on such lines; it does not check or reformat a page. A page title must be a `# ` heading at the start of a line, so `- # Title` is not one.
 
 ```markdown
-- # Page Title
 - Top level idea about [[Topic]]
   - Supporting detail
     - Nested detail
-- [ ] #P2 Task #D-2026-03-20
+- [ ] #P2 #D-2026-03-20 Task
   - [ ] Sub-task
 ```
 
 ### Kanban card file
 
-Save as `card_YYYYMMDD_HHmmssfff_<id>_<slug>.md` inside `kanban/<board-slug>/`:
+Save as `card_<slug>_<id>.md` inside the lane's folder, `kanban/<board-slug>/<lane-slug>/`. The slug is the title in lower case with `_` between words, and the id is six characters from a to z and 0 to 9: `card_order_seeds_k3f9x2.md`. The folder a card is in is its lane, and moving the file to another lane folder moves the card.
 
 ```markdown
 ---
 title: Card title
-lane: todo
-priority: medium
-assignee: 
-labels: []
-dueDate: ""
-created: "2026-03-15T10:00:00.000Z"
-updated: "2026-03-15T10:00:00.000Z"
+created: 2026-03-15T10:00:00.000Z
+updated: 2026-03-15T10:00:00.000Z
+description: Card description.
+priority: p2
+assignee: Sam
+labels:
+  - garden
+dueDate: 2026-03-20
 ---
-Card description in Markdown.
 
-## entry 2026-03-15T10:00:00.000Z
-Timestamped comment.
+## entry 2026-03-16 A dated entry
+Text of the entry.
 ```
+
+- `title` is required. Every other key is optional and is left out when it has no value
+- The description is the `description` key. The text below the front matter is kept as written, and its `## entry YYYY-MM-DD Title` sections show on the card as entries
+- `priority` is `p1` to `p5`. A `lane:` key is not read
 
 ---
 
@@ -221,6 +227,7 @@ Gitignore-syntax file at workspace root. Watched; re-scans on change. Default:
 logseq/
 .obsidian/
 .trash/
+node_modules/
 ```
 
 - No `/` prefix → matches at any depth; `/` prefix → anchored to workspace root
@@ -230,7 +237,7 @@ logseq/
 
 ## Supported File Types
 
-`.md` and `.markdown`
+`.md`. A `.markdown` file is indexed for its own links and tasks, but a wikilink cannot reach it and it is not published.
 
 ---
 
@@ -238,11 +245,12 @@ logseq/
 
 ```markdown
 [[Page Name]]
-[[Subfolder/Page Name]]
 [[Outer [[Inner]] text]]    ← nested; each balanced pair is a valid link
 ```
 
-**Resolution order:** direct filename match → alias match → auto-create in source directory
+A link names a file, never a path: `[[Page Name]]` finds `Page Name.md` in any folder, and a `/` in a link is read as `_`. There is no `|display text` and no `#heading`.
+
+**Resolution order:** direct filename match → alias match → a new file in the notes folder (`as-notes.notesFolder`, default `notes`), or beside the source note when `as-notes.createNotesInCurrentDirectory` is on
 
 **Disambiguation** (multiple files with same name): same directory wins, otherwise closest folder by distance.
 
@@ -310,7 +318,7 @@ All incoming wikilink references to the current file, displayed as context chain
 
 ## Daily Journal - `Ctrl+Alt+J` / `Cmd+Alt+J`
 
-Creates or opens today's file. Filename: `YYYY_MM_DD.md` in `journals/` (or `as-notes.journalFolder`). Template: `journal_template.md` - `YYYY-MM-DD` replaced on creation. Folder and template auto-created on first use.
+Creates or opens today's file. Filename: `YYYY-MM-DD.md` in `journals/` (or `as-notes.journalFolder`). Template: `Journal.md` in the templates folder (`templates/`, or `as-notes.templateFolder`), `# {{date}}` by default, with its placeholders filled in on creation. Folder and template auto-created on first use.
 
 ---
 
@@ -322,7 +330,7 @@ Type `/` in any markdown file. Filter by typing. Suppressed in code blocks, inli
 
 | Command | Action |
 |---|---|
-| **Today** | Insert `[[YYYY_MM_DD]]` wikilink |
+| **Today** | Insert `[[YYYY-MM-DD]]` wikilink |
 | **Date Picker** | Date input → insert as wikilink |
 | **Code (inline)** | Insert `` ` ` `` with cursor inside |
 | **Code (multiline)** | Insert fenced code block |
@@ -366,7 +374,7 @@ Enable: `as-notes.outlinerMode` or **AS Notes: Toggle Outliner Mode**. Every lin
 
 ## File Drag & Drop / Paste
 
-Drop files or paste images onto a markdown editor. Saved to `<workspace>/<as-notes.assetPath>/<filename>` (default: `assets/images`).
+Drop files or paste images onto a markdown editor. Saved to `<workspace>/<as-notes.assetPath>/<filename>` (default: `assets`).
 
 ---
 
@@ -375,11 +383,11 @@ Drop files or paste images onto a markdown editor. Saved to `<workspace>/<as-not
 ```
 kanban/<board-slug>/
   board.yaml
-  card_YYYYMMDD_HHmmssfff_<id>_<slug>.md
+  <lane-slug>/card_<slug>_<id>.md
   assets/<card-id>/<filename>
 ```
 
-See [Kanban card file](#kanban-card-file) above for card format. Priority levels: `critical` · `high` · `medium` · `low` · `none`
+See [Kanban card file](#kanban-card-file) above for card format. Priority levels: `p1` · `p2` · `p3` · `p4` · `p5` · `none`
 
 Default lanes: **TODO**, **DOING**, **DONE** (TODO and DONE protected). Add/rename/reorder/remove additional lanes in the editor panel. Attach files to cards via drag & drop; size warning: `as-notes.kanbanAssetSizeWarningMB` (default 10 MB).
 
@@ -427,13 +435,14 @@ Setting: `as-notes.licenceKey` (machine-scoped, not synced). Status bar shows **
 | `as-notes.periodicScanInterval` | `300` | Background scan interval (seconds). `0` disables. Min: `30`. |
 | `as-notes.journalFolder` | `journals` | Journal folder, relative to workspace root. |
 | `as-notes.licenceKey` | *(empty)* | Pro licence key. Machine-scoped. |
-| `as-notes.assetPath` | `assets/images` | Folder for dropped/pasted files. |
+| `as-notes.assetPath` | `assets` | Folder for dropped/pasted files. |
 | `as-notes.enableLogging` | `false` | Diagnostic logging to `.asnotes/logs/`. Requires reload. Also: `AS_NOTES_DEBUG=1`. |
 | `as-notes.wikilinkColour` | *(empty)* | Hex wikilink colour (e.g. `#3794ff`). Empty = theme default. |
 | `as-notes.backlinkGroupByChain` | `false` | Backlinks: group by chain (`true`) or flat by page (`false`). |
 | `as-notes.backlinkWrapContext` | `false` | Backlinks: wrap context (`true`) or compact (`false`). |
 | `as-notes.outlinerMode` | `false` | Outliner Mode. Window-scoped. |
 | `as-notes.kanbanAssetSizeWarningMB` | `10` | Kanban attachment size warning (MB). `0` disables. |
+| `as-notes.agentInstructions` | `true` | Keep instructions for coding agents in the workspace: a managed section in `AGENTS.md`, an import of it in `CLAUDE.md`, and `.asnotes/as-notes-format.md`. Checked on every load. `false` stops it, for one workspace or all. |
 
 ---
 
@@ -445,7 +454,7 @@ When a user reports a problem, work through these checks in order:
 2. **Is the file indexed?** If backlinks/tasks are missing for a specific file:
    - Check `.asnotesignore` - is the file matched by an exclude pattern?
    - Check VS Code `files.exclude` / `search.exclude` settings - AS Notes respects these
-   - Is the file saved to disk? Unsaved files are not indexed
+   - Was the file changed outside VS Code? The index reads such changes when the workspace loads and then every `as-notes.periodicScanInterval` seconds (300 by default). A file open in an editor is indexed as it is typed in
 3. **Is the index stale?** Suggest **AS Notes: Rebuild Index** if features worked before but stopped
 4. **Is the extension in a bad state?** (e.g. WASM errors after crash) → **AS Notes: Clean Workspace**, then re-initialise
 5. **Pro feature without licence?** Check `as-notes.licenceKey` is set. Status bar should show **AS Notes (Pro)**
@@ -526,7 +535,7 @@ JSON config at workspace root (e.g. `asnotes-publish.json`). For subdirectory in
 | `--asset <file>` | Copy file to output (repeatable) |
 | `--exclude <dirname>` | Exclude directory from scanning (repeatable) |
 
-Default excluded directories: `templates`, `node_modules`.
+Default excluded directories: `templates`, `node_modules`, and every directory whose name starts with a dot. A `static` directory is handled apart: its markdown is published without `public: true`, and its other files are copied as they are.
 
 ### Custom navigation (`nav.md`)
 

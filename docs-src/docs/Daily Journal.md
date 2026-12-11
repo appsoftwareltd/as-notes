@@ -28,20 +28,15 @@ The folder name defaults to `journals/` and can be changed in [[Settings]] via `
 
 ## Journal Template
 
-New journal files are generated from a `journal_template.md` file in your workspace root. The placeholder `YYYY-MM-DD` in the template is replaced with today's date.
+New journal files are made from `Journal.md` in the templates folder (`templates/` by default, see [[Templates]]). The placeholder `{{date}}` in the template is replaced with the date the file is created, as `YYYY-MM-DD`.
 
 A default template is created automatically on first use:
 
 ```markdown
-# YYYY-MM-DD
-
-## Notes
-
-## Tasks
-
+# {{date}}
 ```
 
-Edit `journal_template.md` to add your own sections, prompts, or daily structure. Changes take effect the next time a new journal file is created.
+Edit `templates/Journal.md` to add your own sections, prompts, or daily structure. Changes take effect the next time a new journal file is created.
 
 ## Wikilink Integration
 

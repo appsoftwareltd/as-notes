@@ -235,6 +235,27 @@ describe('which files are pages', () => {
         expect(site.stdout).not.toContain('custom navigation');
     });
 
+    it('does not make AGENTS.md and CLAUDE.md at the root public by default: they are written for coding agents', () => {
+        site = publishSite({
+            'AGENTS.md': 'AGENT-RULES-TEXT\n',
+            'claude.md': 'CLAUDE-IMPORT-TEXT\n',
+            'guides/AGENTS.md': 'A-NOTE-ABOUT-AGENTS\n',
+            'A.md': 'x\n',
+        }, ['--default-public']);
+        expect(site.status).toBe(0);
+        expect(holding(site, 'AGENT-RULES-TEXT')).toEqual([]);
+        expect(holding(site, 'CLAUDE-IMPORT-TEXT')).toEqual([]);
+        // A note of the same name in another folder is a note
+        expect(holding(site, 'A-NOTE-ABOUT-AGENTS')).toEqual(['agents.html']);
+        expect(htmlFiles(site)).toEqual(['a.html', 'agents.html', 'index.html']);
+    });
+
+    it('publishes a root AGENTS.md whose own front matter says it is public', () => {
+        site = publishSite({ 'AGENTS.md': '---\npublic: true\n---\nAGENT-RULES-TEXT\n', 'A.md': '---\npublic: true\n---\nx\n' });
+        expect(site.status).toBe(0);
+        expect(holding(site, 'AGENT-RULES-TEXT')).toEqual(['agents.html']);
+    });
+
     it('uses a root nav file in any case as the nav', () => {
         site = publishSite({ 'Nav.md': '- [[A]] CUSTOM-NAV\n', 'A.md': 'x\n' }, ['--default-public']);
         expect(site.status).toBe(0);

@@ -224,6 +224,10 @@
                 "title": "AS Notes: Clean Workspace"
             },
             {
+                "command": "as-notes.removeAgentInstructions",
+                "title": "AS Notes: Remove Agent Instructions"
+            },
+            {
                 "command": "as-notes.toggleOutlinerMode",
                 "title": "AS Notes: Toggle Outliner Mode"
             },
@@ -430,6 +434,12 @@
                     "type": "boolean",
                     "default": false,
                     "description": "When enabled, new notes created via wikilink navigation are placed in the current editing file's directory instead of the notes folder. Ignored when the source file is in the journal folder."
+                },
+                "as-notes.agentInstructions": {
+                    "type": "boolean",
+                    "default": true,
+                    "scope": "window",
+                    "markdownDescription": "Keep instructions for coding agents (Claude Code, Codex and others) in the workspace. When a workspace loads, AS Notes writes one managed section into `AGENTS.md` at the AS Notes root, an import of it into `CLAUDE.md`, and the detailed document `.asnotes/as-notes-format.md`. Text of your own in `AGENTS.md` and `CLAUDE.md` is kept. Turn this off in the Workspace settings for one workspace, or in the User settings for every workspace. Turning it off leaves the files as they are: run **AS Notes: Remove Agent Instructions** to take them out."
                 },
                 "as-notes.licenceKey": {
                     "type": "string",

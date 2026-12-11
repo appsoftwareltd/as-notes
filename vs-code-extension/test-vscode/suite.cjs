@@ -214,6 +214,56 @@ tests.push(
     }],
 );
 
+// The files AS Notes keeps for coding agents. The unit tests cover the text and the writing;
+// these check that a load writes them, that the index leaves them alone, and that the setting
+// and the command reach them.
+tests.push(
+    ['a load writes the instructions for coding agents', async () => {
+        const read = (...parts) => fs.readFileSync(path.join(notes, ...parts), 'utf8');
+        await until('AGENTS.md', () => fs.existsSync(path.join(notes, 'AGENTS.md')));
+        const agents = read('AGENTS.md');
+        assert.ok(agents.startsWith('<!-- BEGIN AS NOTES'), 'AGENTS.md opens with the section');
+        assert.ok(agents.includes('"as-notes.agentInstructions"'), 'its comment names the setting that turns it off');
+        assert.ok(agents.includes('.asnotes/as-notes-format.md'), 'it points at the detailed document');
+        assert.ok(agents.trimEnd().endsWith('<!-- END AS NOTES -->'), 'and ends with the end marker');
+        assert.ok(read('CLAUDE.md').split('\n').includes('@AGENTS.md'), 'CLAUDE.md imports it');
+        const format = read('.asnotes', 'as-notes-format.md');
+        assert.ok(format.includes('# AS Notes Format'), 'the detailed document is the shipped one');
+        assert.ok(!format.startsWith('---'), 'without the docs page front matter');
+    }],
+    ['the instruction files are not notes: the index does not offer them', async () => {
+        const labels = await refreshedLabels();
+        assert.ok(!labels.some((l) => l === 'AGENTS' || l === 'CLAUDE'), 'neither file is offered as a page');
+        assert.ok(!labels.some((l) => l.includes('as-notes-format')), 'nor the detailed document');
+    }],
+    ['the remove command takes the sections out, keeps a person\'s text and turns the setting off', async () => {
+        const file = path.join(notes, 'AGENTS.md');
+        fs.writeFileSync(file, `My own rule.\n\n${fs.readFileSync(file, 'utf8')}`);
+        await vscode.commands.executeCommand('as-notes.removeAgentInstructions');
+        assert.equal(fs.readFileSync(file, 'utf8'), 'My own rule.\n', 'AGENTS.md holds the person\'s text alone');
+        assert.ok(!fs.existsSync(path.join(notes, 'CLAUDE.md')), 'CLAUDE.md, which held only the import, is gone');
+        assert.ok(!fs.existsSync(path.join(notes, '.asnotes', 'as-notes-format.md')), 'the detailed document is gone');
+        const setting = vscode.workspace.getConfiguration('as-notes').inspect('agentInstructions');
+        assert.equal(setting.workspaceValue, false, 'the setting is off for this workspace');
+    }],
+    ['with the setting off, nothing is written back', async () => {
+        // Turning it off for every workspace as well makes the extension look at the setting again
+        await vscode.workspace.getConfiguration('as-notes').update('agentInstructions', false, vscode.ConfigurationTarget.Global);
+        await sleep(1500);
+        assert.equal(fs.readFileSync(path.join(notes, 'AGENTS.md'), 'utf8'), 'My own rule.\n', 'AGENTS.md is as the person left it');
+        assert.ok(!fs.existsSync(path.join(notes, 'CLAUDE.md')), 'CLAUDE.md is not written');
+        assert.ok(!fs.existsSync(path.join(notes, '.asnotes', 'as-notes-format.md')), 'nor the detailed document');
+    }],
+    ['turning the setting on writes them again, below the person\'s text', async () => {
+        const file = path.join(notes, 'AGENTS.md');
+        await vscode.workspace.getConfiguration('as-notes').update('agentInstructions', true, vscode.ConfigurationTarget.Workspace);
+        await until('the section to return', () => fs.readFileSync(file, 'utf8').includes('<!-- BEGIN AS NOTES'));
+        assert.ok(fs.readFileSync(file, 'utf8').startsWith('My own rule.\n\n<!-- BEGIN AS NOTES'), 'the section follows the person\'s text');
+        assert.ok(fs.existsSync(path.join(notes, 'CLAUDE.md')), 'CLAUDE.md is back');
+        assert.ok(fs.existsSync(path.join(notes, '.asnotes', 'as-notes-format.md')), 'and the detailed document');
+    }],
+);
+
 exports.run = async function run() {
     const results = [];
     for (const [name, test] of tests) {

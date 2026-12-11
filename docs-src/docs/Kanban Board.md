@@ -56,7 +56,8 @@ All kanban data is plain-text, version-control friendly, and human-readable. Boa
 kanban/
   <board-slug>/
     board.yaml              ← board name, lanes, users, labels
-    card_YYYYMMDD_HHmmssfff_<id>_<slug>.md   ← card (front-matter + body)
+    <lane-slug>/            ← one folder for each lane: todo, doing, done, ...
+      card_<slug>_<id>.md   ← card (front-matter + body)
     assets/
       <card-id>/
         <filename>
@@ -67,25 +68,24 @@ A typical card file looks like:
 ```markdown
 ---
 title: Implement search
-lane: doing
+created: 2026-03-12T10:00:00.000Z
+updated: 2026-03-13T09:15:00.000Z
+description: Full-text index across all notes, with results ranked by relevance.
 priority: p2
-assignee: gareth
+assignee: sam
 labels:
   - backend
   - v2
-dueDate: "2026-03-20"
-created: "2026-03-12T10:00:00.000Z"
-updated: "2026-03-13T09:15:00.000Z"
+dueDate: 2026-03-20
 ---
-Acceptance criteria:
-- Full-text index across all notes
-- Results ranked by relevance
 
-## entry 2026-03-13T09:00:00.000Z
+## entry 2026-03-13 Indexing
 Started on the indexing module today.
 ```
 
-Front-matter holds the structured fields; the Markdown body is the card description. Entries (timestamped comments) are appended as `## entry <ISO-timestamp>` sections, keeping the entire card history in one diffable file.
+The folder a card file is in is its lane: this card sits in `kanban/<board-slug>/doing/`, and moving the file to another lane folder moves the card. Its file name is `card_`, the title in lower case with `_` between words, then six characters, for example `card_implement_search_k3f9x2.md`.
+
+Front-matter holds the structured fields, the description among them. `priority` is `p1` to `p5`. The Markdown below the front-matter is yours: the board keeps it as written, and shows each `## entry YYYY-MM-DD Title` section as a dated entry on the card, so the card's history stays in one diffable file.
 
 ## Commands
 

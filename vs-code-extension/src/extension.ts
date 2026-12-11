@@ -38,6 +38,8 @@ import { activateLicenceKey, startRevocationChecks, verifyLicenceFromSettings, m
 import * as EncryptionService from './EncryptionService.js';
 import { registerSafeFeature, flushSafeSessionForShutdown } from './SafeFeature.js';
 import { ensurePreCommitHook } from './GitHookService.js';
+import { AGENTS_MD_FILE, AGENT_INSTRUCTIONS_SETTING, CLAUDE_MD_FILE, FORMAT_DOCUMENT_FILE, FORMAT_DOCUMENT_PATH, describeProblem } from './AgentInstructions.js';
+import { ensureAgentInstructions, removeAgentInstructions, type AgentInstructionsOutcome } from './AgentInstructionsService.js';
 import { applyAssetPathSettings } from './ImageDropProvider.js';
 import { slugifyBoard } from './KanbanTypes.js';
 import { LiveIndexQueue } from './LiveIndexQueue.js';
@@ -760,6 +762,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ exte
     context.subscriptions.push(
         vscode.commands.registerCommand('as-notes.cleanWorkspace', () => cleanWorkspace()),
     );
+    context.subscriptions.push(
+        vscode.commands.registerCommand('as-notes.removeAgentInstructions', () => removeWorkspaceAgentInstructions()),
+    );
     /** Validate a licence key with appropriate UI feedback. */
     function validateLicenceKeyWithUI(key: string): void {
         const activation = activateLicenceKey(key, context);
@@ -1031,6 +1036,9 @@ async function enterFullMode(
         const notesFolderPath = path.join(nrp.root, normalisedNotes);
         fs.mkdirSync(notesFolderPath, { recursive: true });
     }
+
+    // Instructions for coding agents: checked on every load, written only where they differ.
+    ensureWorkspaceAgentInstructions(context, nrp);
 
     refreshIgnoreInfrastructure();
 
@@ -2497,6 +2505,10 @@ async function enterFullMode(
                 refreshIgnoreInfrastructure();
                 runStaleScanAfterExclusionRefresh('runtime exclusion config change');
             }
+            if (e.affectsConfiguration(AGENT_INSTRUCTIONS_SETTING)) {
+                // Turned on: write them now. Turned off: the files stay as they are.
+                ensureWorkspaceAgentInstructions(context, nrp);
+            }
             if (e.affectsConfiguration('as-notes.rootDirectory')) {
                 vscode.window.showWarningMessage(
                     'AS Notes: The root directory setting has changed. Reload the window to apply the new root.',
@@ -2855,6 +2867,106 @@ async function cleanWorkspace(): Promise<void> {
     vscode.window.showInformationMessage(
         'AS Notes: Workspace cleaned. Run "AS Notes: Initialise Workspace" to start fresh.',
     );
+}
+
+// ── Instructions for coding agents ─────────────────────────────────────────
+
+/** Whether an editor holds unsaved changes to a file: AS Notes does not write under one. */
+function hasUnsavedEditor(absolutePath: string): boolean {
+    return vscode.workspace.textDocuments.some(
+        document => document.isDirty && document.uri.scheme === 'file' && document.uri.fsPath === absolutePath,
+    );
+}
+
+/** Tells a person about each file that was left as it was and needs them to act. */
+function reportAgentInstructionProblems(outcome: AgentInstructionsOutcome): void {
+    const problems = [
+        describeProblem(AGENTS_MD_FILE, outcome.agents),
+        describeProblem(CLAUDE_MD_FILE, outcome.claude),
+        describeProblem(FORMAT_DOCUMENT_PATH, outcome.format),
+    ];
+    for (const problem of problems) {
+        if (problem) { vscode.window.showWarningMessage(problem); }
+    }
+}
+
+/**
+ * Keeps `AGENTS.md`, `CLAUDE.md` and `.asnotes/as-notes-format.md` in the workspace, unless
+ * the setting `as-notes.agentInstructions` is off. Runs when a workspace loads and when the
+ * setting is turned on. A failure is logged and told to the person, and never stops the load.
+ */
+function ensureWorkspaceAgentInstructions(context: vscode.ExtensionContext, nrp: NotesRootPaths): void {
+    if (!vscode.workspace.getConfiguration('as-notes').get<boolean>('agentInstructions', true)) { return; }
+    try {
+        // build.mjs puts the document beside the bundle, from the docs page "AS Notes Format".
+        const formatBody = fs.readFileSync(path.join(context.extensionPath, 'dist', FORMAT_DOCUMENT_FILE), 'utf-8');
+        const outcome = ensureAgentInstructions({
+            notesRoot: nrp.root,
+            asnotesDir: nrp.asnotesDir,
+            formatBody,
+            hasUnsavedChanges: hasUnsavedEditor,
+        });
+        logService.info(
+            'extension',
+            `agent instructions: ${AGENTS_MD_FILE} ${outcome.agents}, ${CLAUDE_MD_FILE} ${outcome.claude}, ${FORMAT_DOCUMENT_PATH} ${outcome.format}`,
+        );
+        reportAgentInstructionProblems(outcome);
+    } catch (err) {
+        logService.warn('extension', `could not write the agent instructions: ${formatLogError(err)}`);
+        const reason = err instanceof Error ? err.message : String(err);
+        vscode.window.showWarningMessage(
+            `AS Notes could not write its instructions for coding agents (${reason}). `
+            + `To stop it trying, turn off "${AGENT_INSTRUCTIONS_SETTING}" in the settings.`,
+        );
+    }
+}
+
+/**
+ * The command "AS Notes: Remove Agent Instructions": takes the AS Notes sections out of
+ * `AGENTS.md` and `CLAUDE.md`, deletes the detailed document, and turns the setting off for
+ * this workspace so the next load does not write them back.
+ */
+async function removeWorkspaceAgentInstructions(): Promise<void> {
+    const workspaceRoot = getWorkspaceRoot();
+    if (!workspaceRoot) {
+        vscode.window.showErrorMessage('AS Notes: No workspace folder is open.');
+        return;
+    }
+    const config = vscode.workspace.getConfiguration('as-notes');
+    const nrp = notesRootPaths ?? computeNotesRootPaths(workspaceRoot.fsPath, config.get<string>('rootDirectory', ''));
+
+    try {
+        // The setting first: with it still on, a load in another window would write them back.
+        await config.update('agentInstructions', false, vscode.ConfigurationTarget.Workspace);
+        const outcome = removeAgentInstructions({
+            notesRoot: nrp.root,
+            asnotesDir: nrp.asnotesDir,
+            hasUnsavedChanges: hasUnsavedEditor,
+        });
+        logService.info(
+            'extension',
+            `agent instructions removed: ${AGENTS_MD_FILE} ${outcome.agents}, ${CLAUDE_MD_FILE} ${outcome.claude}, ${FORMAT_DOCUMENT_PATH} ${outcome.format}`,
+        );
+        reportAgentInstructionProblems(outcome);
+
+        const waiting = ([[AGENTS_MD_FILE, outcome.agents], [CLAUDE_MD_FILE, outcome.claude]] as const)
+            .filter(([, each]) => each === 'unsaved' || each === 'changed')
+            .map(([name]) => name);
+        if (waiting.length > 0) {
+            vscode.window.showWarningMessage(
+                `AS Notes: ${waiting.join(' and ')} ${waiting.length === 1 ? 'has' : 'have'} unsaved or very recent changes, so `
+                + 'the AS Notes section is still there. Save, then run "AS Notes: Remove Agent Instructions" again.',
+            );
+            return;
+        }
+        vscode.window.showInformationMessage(
+            `AS Notes: Removed its instructions for coding agents, and turned off "${AGENT_INSTRUCTIONS_SETTING}" for this workspace.`,
+        );
+    } catch (err) {
+        logService.warn('extension', `could not remove the agent instructions: ${formatLogError(err)}`);
+        const reason = err instanceof Error ? err.message : String(err);
+        vscode.window.showErrorMessage(`AS Notes could not remove its instructions for coding agents (${reason}).`);
+    }
 }
 
 // ── Templates ──────────────────────────────────────────────────────────────

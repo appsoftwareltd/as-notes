@@ -60,7 +60,9 @@ This results in a local folder containing markdown files - one per wiki page.
 
 AS Notes creates its `.asnotes/` directory and indexes every markdown file. Wikilink highlighting, autocomplete, and backlinks activate immediately.
 
-> Add `.asnotes/` to `.gitignore` in the wiki repo to keep AS Notes metadata out of version control. The initialisation command does this automatically if a `.gitignore` exists.
+> AS Notes keeps its index database out of git by itself, with a `.gitignore` inside `.asnotes/`. To keep the rest of its metadata out of the wiki too, add `.asnotes/` to the wiki repo's `.gitignore`.
+
+AS Notes also writes `AGENTS.md` and `CLAUDE.md` into the wiki folder, for coding agents (see [[AS Notes Format]]). GitHub shows every markdown file in a wiki as a page, so a pushed `AGENTS.md` becomes a page named AGENTS. To keep them out of a wiki, run **AS Notes: Remove Agent Instructions**, which takes them out and turns `as-notes.agentInstructions` off for the workspace.
 
 ## Wikilinks: Same Syntax, Same Behaviour
 

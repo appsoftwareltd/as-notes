@@ -25,7 +25,7 @@ AS Notes does not activate until you initialise your workspace. You will see a s
 1. Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`)
 2. Run **AS Notes: Initialise Workspace**
 
-This creates a `.asnotes/` directory at the workspace root, builds a SQLite index of all your markdown files, and activates all extension features. The index file is automatically added to `.gitignore`.
+This creates a `.asnotes/` directory at the workspace root, builds a SQLite index of all your markdown files, and activates all extension features. A `.gitignore` inside `.asnotes/` keeps the index file out of git.
 
 After initialisation the status bar shows **AS Notes** (or **AS Notes (Pro)** if you have a licence key configured).
 
@@ -50,6 +50,9 @@ logseq/
 # Obsidian metadata and trash directories
 .obsidian/
 .trash/
+
+# Node.js dependencies
+node_modules/
 ```
 
 Edit `.asnotesignore` any time - AS Notes watches the file and re-scans automatically when it changes. Newly ignored files are removed from the index; un-ignored files are added.

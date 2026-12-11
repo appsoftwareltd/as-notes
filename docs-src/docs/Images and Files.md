@@ -20,7 +20,7 @@ Copy an image to your clipboard (e.g. a screenshot) and paste it into a markdown
 
 AS Notes configures the VS Code `markdown.copyFiles.destination` workspace setting so dropped and pasted files go to a dedicated folder instead of sitting next to your markdown file.
 
-The default destination is `assets/images` (relative to the workspace root). Change it in [[Settings]] via `as-notes.assetPath`.
+The default destination is `assets` (relative to the AS Notes root). Change it in [[Settings]] via `as-notes.assetPath`.
 
 The asset folder is created automatically by VS Code on first use.
 

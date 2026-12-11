@@ -48,6 +48,8 @@ public: true
 
 Pass `--default-public` (or set `defaultPublic: true` in the config) to invert this -- all pages are published unless they have `public: false`.
 
+`AGENTS.md` and `CLAUDE.md` at the root of the input folder are the exception. They hold instructions for coding agents (see [[AS Notes Format]]), so `--default-public` does not publish them. Each is published only when its own front matter says `public: true`.
+
 `public` and `draft` are read in every way YAML writes true and false: `true`, `yes`, `on` and `false`, `no`, `off`, in any case, in quotes, and with a comment after the value (`public: false # keep private`).
 
 If the converter cannot read a page's `public` or `draft`, it stops before it writes anything and names the page and the line. This happens for a value such as `public: maybe`, a key indented under another key, and front matter that does not start on line 1 or has no closing `---`. A page is never published because its setting could not be read.
@@ -385,7 +387,7 @@ Or pass `--static-dir pages` on the CLI. Set to an empty string to disable stati
 
 ### Aliases Are Not Resolved
 
-The converter resolves a wikilink by filename, then by slug. It does not read `aliases:` front matter, which is an editor feature of the extension. A link written as `[[Short Name]]` where `Short Name` is only an alias produces a **placeholder page**, not a link to the canonical page. Inside a folder you publish, link by filename.
+The converter resolves a wikilink by filename, treating spaces, hyphens and underscores alike. It does not read `aliases:` front matter, which is an editor feature of the extension. A link written as `[[Short Name]]` where `Short Name` is only an alias produces a **placeholder page**, not a link to the canonical page. Inside a folder you publish, link by filename.
 
 ### Special Files Summary
 

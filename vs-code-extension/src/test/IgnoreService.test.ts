@@ -270,3 +270,26 @@ describe('IgnoreService — mandatory runtime exclusions', () => {
         expect(updatedSvc.isIgnored('static/diagram.md')).toBe(true);
     });
 });
+
+describe('IgnoreService — agent instruction files', () => {
+    it('keeps AGENTS.md and CLAUDE.md at the notes root out of the index: they are for agents, not notes', () => {
+        const svc = createConfiguredIgnoreService(ignoreFilePath);
+        expect(svc.isIgnored('AGENTS.md')).toBe(true);
+        expect(svc.isIgnored('CLAUDE.md')).toBe(true);
+    });
+
+    it('still indexes notes of those names in other folders, and notes that only start the same', () => {
+        const svc = createConfiguredIgnoreService(ignoreFilePath);
+        expect(svc.isIgnored('notes/AGENTS.md')).toBe(false);
+        expect(svc.isIgnored('projects/CLAUDE.md')).toBe(false);
+        expect(svc.isIgnored('AGENTS.md notes.md')).toBe(false);
+        expect(svc.isIgnored('Agents Meeting.md')).toBe(false);
+    });
+
+    it('cannot be un-ignored from .asnotesignore', () => {
+        writeIgnore('!AGENTS.md\n!/CLAUDE.md\n');
+        const svc = createConfiguredIgnoreService(ignoreFilePath);
+        expect(svc.isIgnored('AGENTS.md')).toBe(true);
+        expect(svc.isIgnored('CLAUDE.md')).toBe(true);
+    });
+});

@@ -40,7 +40,7 @@ The link `[[Project Ideas]]` resolves correctly from any file, at any depth.
 
 1. **Direct filename match** — finds `Page Name.md` anywhere in the workspace
 2. **Alias match** — checks page aliases declared in YAML front matter
-3. **Auto-create** — creates the file in the same directory as the source note
+3. **Auto-create** — creates the file in the notes folder (`notes/`, or `as-notes.notesFolder`). With `as-notes.createNotesInCurrentDirectory` on, it goes beside the source note instead
 
 **When multiple files share the same name:**
 
@@ -142,7 +142,7 @@ aliases: [Short Name, Another Name]
 
 `[[Short Name]]` and `[[Another Name]]` now both navigate to that page — no extra file is created. Hover tooltips show the alias resolution (`Short Name → ActualPage.md`). Alias values are plain strings; any accidental `[[` or `]]` characters are stripped automatically.
 
-> **Aliases are an editor feature.** The publish tool resolves wikilinks by filename, then by slug, and knows nothing about the alias table. An `[[Alias]]` link on a page you publish becomes a placeholder page, not a link to the canonical page. Use aliases freely in private notes; in a folder you publish, link by filename.
+> **Aliases are an editor feature.** The publish tool resolves wikilinks by filename, treating spaces, hyphens and underscores alike, and knows nothing about the alias table. An `[[Alias]]` link on a page you publish becomes a placeholder page, not a link to the canonical page. Use aliases freely in private notes; in a folder you publish, link by filename.
 
 ## Nested Wikilinks
 

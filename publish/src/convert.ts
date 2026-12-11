@@ -777,7 +777,11 @@ function publish(args: CliArgs): void {
 
         // Draft filtering (Iteration 6E)
         const isDraft = fields.draft === true && !includeDrafts;
-        const isPublic = !isDraft && (fields.public !== undefined ? fields.public : defaultPublic);
+        // AGENTS.md and CLAUDE.md at the root are written for coding agents (the AS Notes
+        // extension keeps a section in each), so "public by default" does not reach them: they
+        // are published only when their own front matter says `public: true`.
+        const isAgentFile = /^(agents|claude)\.md$/i.test(scanned.relativePath);
+        const isPublic = !isDraft && (fields.public !== undefined ? fields.public : defaultPublic && !isAgentFile);
         pages.push({ relativePath: scanned.relativePath, name: scanned.filename.replace(/\.md$/i, ''), content, fields, isPublic, href: '' });
     }
 

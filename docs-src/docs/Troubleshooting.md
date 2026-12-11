@@ -29,7 +29,7 @@ New files that have never been saved to disk are not indexed until they are save
 AS Notes only activates in workspaces that have a `.asnotes/` directory. Open the Command Palette and run **AS Notes: Initialise Workspace** if you haven't done so yet. See [[Getting Started]].
 
 **File type not supported**
-AS Notes activates for `.md` and `.markdown` files only.
+AS Notes indexes `.md` and `.markdown` files only. Use `.md` for notes: a wikilink cannot reach a `.markdown` file, and the publisher does not publish one.
 
 ---
 

@@ -29,7 +29,10 @@ function toDirectoryPattern(dir?: string): string | undefined {
  * than user-owned `.asnotesignore` content.
  */
 export function buildMandatoryIgnorePatterns(config: RuntimeIgnoreConfig = {}): string[] {
-    const patterns = ['.asnotes/'];
+    // `AGENTS.md` and `CLAUDE.md` at the notes root are written for coding agents (see
+    // AgentInstructions). Indexed, they would show as notes in search and autocomplete, and the
+    // examples in them would count as links and tasks.
+    const patterns = ['.asnotes/', '/AGENTS.md', '/CLAUDE.md'];
     const templatePattern = toDirectoryPattern(config.templateFolder);
     if (templatePattern) {
         patterns.push(templatePattern);

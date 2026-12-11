@@ -227,7 +227,7 @@ These commands only appear when the cursor is on a task line (`- [ ]` or `- [x]`
 
 | Command | Action |
 |---|---|
-| **Task: Priority 1** | Inserts `#P1` at the start of the task text. Replaces any existing priority tag (`#P1`--`#P9`) on the line |
+| **Task: Priority 1** | Inserts `#P1` at the start of the task text. Replaces any existing priority tag (`#P1`--`#P3`) on the line |
 | **Task: Priority 2** | Inserts `#P2`, replacing any existing priority tag |
 | **Task: Priority 3** | Inserts `#P3`, replacing any existing priority tag |
 | **Task: Waiting** | Toggles `#W` at the start of the task text (inserts if absent, removes if present) |
@@ -263,7 +263,7 @@ AS Notes configures the built-in `markdown.copyFiles.destination` workspace sett
 
 | Setting | Default | Description |
 |---|---|---|
-| `as-notes.assetPath` | `assets/images` | Workspace-relative folder where dropped/pasted files are saved |
+| `as-notes.assetPath` | `assets` | Workspace-relative folder where dropped/pasted files are saved |
 
 The setting is applied automatically when AS Notes initialises or the value changes. The destination folder is created by VS Code on first use.
 
@@ -588,7 +588,7 @@ Unit tests use [vitest](https://vitest.dev/) and cover the wikilink parser, offs
 
 ### Publishing
 
-Releases are published to the VS Code Marketplace manually, then a GitHub Release is created automatically when a version tag is pushed.
+Releases are published to the VS Code Marketplace and to Open VSX manually, then a GitHub Release is created automatically when a version tag is pushed.
 
 **Step 1 - bump the version**
 
@@ -604,7 +604,16 @@ npx @vscode/vsce login appsoftwareltd   # enter PAT token if auth expired
 npx @vscode/vsce publish
 ```
 
-**Step 3 - tag and push**
+**Step 3 - publish to Open VSX**
+
+Publish the `.vsix` file that step 2 packaged, so both stores carry the same build. The access token comes from [open-vsx.org](https://open-vsx.org/user-settings/tokens) (Settings, Access Tokens).
+
+```bash
+read -rs OVSX_PAT && export OVSX_PAT    # paste the Open VSX access token
+npx ovsx publish as-notes-2.6.1.vsix    # change version
+```
+
+**Step 4 - tag and push**
 
 ```bash
 git add .
@@ -635,6 +644,18 @@ npm publish
 ```bash
 npx asnotes-publish --help
 ```
+
+## Agent Instructions
+
+An AS Notes workspace carries instructions for coding agents (Claude Code, Codex, Copilot and others), so an agent you point at your notes keeps their links, tasks and encrypted files intact. Each time a workspace loads, AS Notes checks three files and writes them where they differ:
+
+| File | What AS Notes writes |
+|---|---|
+| `AGENTS.md` at the AS Notes root | One short section between `<!-- BEGIN AS NOTES ... -->` and `<!-- END AS NOTES -->`. Text of your own above or below it is kept. |
+| `CLAUDE.md` beside it | A section holding `@AGENTS.md`, because Claude Code reads `CLAUDE.md`. Left out when you already import `AGENTS.md` there. |
+| `.asnotes/as-notes-format.md` | The detailed document the section points to: the [AS Notes Format](https://docs.asnotes.io/as-notes-format.html). |
+
+Set `as-notes.agentInstructions` to `false` to stop this, in the Workspace settings for one workspace or in the User settings for all of them. **AS Notes: Remove Agent Instructions** takes the sections and the document out and turns the setting off for the workspace.
 
 ## Agent Skills
 

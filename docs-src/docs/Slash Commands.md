@@ -40,7 +40,7 @@ These commands toggle or cycle publishing-related fields in the file's YAML fron
 
 ### Kanban Card Commands *(kanban card files only)*
 
-This command only appears when editing a kanban card file (`kanban/card_*.md`).
+This command only appears when editing a kanban card file (a `card_*.md` file under `kanban/`).
 
 | Command | What it does |
 |---|---|
@@ -52,7 +52,7 @@ These commands only appear in the slash menu when the cursor is on a task line (
 
 | Command | What it does |
 |---|---|
-| **Task: Priority 1** | Inserts `#P1`. If the line already has a priority tag (`#P1`--`#P9`), it is **replaced** rather than added alongside |
+| **Task: Priority 1** | Inserts `#P1`. If the line already has a priority tag (`#P1`--`#P3`), it is **replaced** rather than added alongside |
 | **Task: Priority 2** | Inserts `#P2`, replacing any existing priority tag |
 | **Task: Priority 3** | Inserts `#P3`, replacing any existing priority tag |
 | **Task: Waiting** | Toggles `#W` at the task text start (inserts if absent, removes if present) |

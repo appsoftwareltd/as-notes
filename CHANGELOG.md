@@ -2,6 +2,13 @@
 
 All notable changes to AS Notes will be documented here.
 
+## Pending Release
+
+- New: AS Notes keeps instructions for coding agents (Claude Code, Codex and others) in the workspace. When a workspace loads, it writes one managed section into `AGENTS.md` at the AS Notes root, an import of that file into `CLAUDE.md`, and the detailed document `.asnotes/as-notes-format.md`. Text of your own in `AGENTS.md` and `CLAUDE.md` is kept. Set `as-notes.agentInstructions` to `false` to stop it, for one workspace or for all of them, and run **AS Notes: Remove Agent Instructions** to take the files out again.
+- Change: `AGENTS.md` and `CLAUDE.md` at the AS Notes root are no longer indexed as notes, so they are not offered in autocomplete or search.
+- Publishing: `AGENTS.md` and `CLAUDE.md` at the root of the input are not made public by `--default-public`. They are published only when their own front matter says `public: true`.
+- Docs: The AS Notes Format, which says how a program reads and writes the notes, is published at <https://docs.asnotes.io/as-notes-format.html>.
+
 ## [2.7.0] - 2026-12-11
 
 - Fix: Selecting another safe file while a password safe was open no longer lets the next save overwrite it with the open safe. The open safe is saved and locked first, and is only ever written to the file it was opened from.

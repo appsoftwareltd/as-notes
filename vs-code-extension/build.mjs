@@ -27,6 +27,17 @@ copyFileSync(
     resolve(__dirname, 'dist/LICENCE-THIRD-PARTY.md'),
 );
 
+// The document AS Notes writes into a workspace for coding agents (.asnotes/as-notes-format.md)
+// is the docs page "AS Notes Format" without its front matter, so the two cannot drift apart.
+{
+    const page = readFileSync(resolve(__dirname, '../docs-src/docs/AS Notes Format.md'), 'utf8').replace(/\r\n/g, '\n');
+    const frontMatter = /^---\n[\s\S]*?\n---\n+/.exec(page);
+    if (!frontMatter) {
+        throw new Error('build: docs-src/docs/AS Notes Format.md must start with a front matter block.');
+    }
+    writeFileSync(resolve(__dirname, 'dist/as-notes-format.md'), page.slice(frontMatter[0].length));
+}
+
 // Copy codicon font + css to dist/webview/ for the password-safe webview.
 copyFileSync(
     resolve(__dirname, 'node_modules/@vscode/codicons/dist/codicon.css'),
