@@ -2,7 +2,7 @@
 
 All notable changes to AS Notes will be documented here.
 
-## Pending Release
+## [2.7.0] - 2026-12-11
 
 - Fix: Selecting another safe file while a password safe was open no longer lets the next save overwrite it with the open safe. The open safe is saved and locked first, and is only ever written to the file it was opened from.
 - Fix: Text typed into a safe entry while a save runs is kept. Saves run one at a time, and locking asks about unsaved edits when `as-notes.safe.autoSaveOnLock` is off. A lock you ask for leaves the safe open when it cannot be saved.
