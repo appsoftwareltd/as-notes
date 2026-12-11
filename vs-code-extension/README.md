@@ -15,11 +15,19 @@ Website: [asnotes.io](https://www.asnotes.io) | Developer: [App Software Ltd](ht
 
 ## What is AS Notes?
 
-**AS Notes brings markdown and `[[wikilink]]` editing for notes, documentation, blogs and wikis directly into [VS Code](https://code.visualstudio.com/) and compatible editors (e.g. [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/)).**
+**AS Notes brings markdown and `[[wikilink]]` editing for notes, documentation, blogs and wikis directly into [VS Code](https://code.visualstudio.com/) and compatible editors (e.g. [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Devin Desktop](https://devin.ai/desktop), formerly Windsurf). AS Notes is an in-editor alternative to PKMS apps like Obsidian or Logseq**
 
 **Capture ideas, link concepts, write, and stay focused - without ever leaving your editor.**
 
 AS Notes provides productivity tooling that turns your favourite IDE into a personal knowledge management system (PKMS), including a backlinks view, task management, journals, a kanban board, markdown editing tools, mermaid, LaTeX math support and Jekyll / Hugo like publishing.
+
+<table>
+<tr>
+<td>
+<strong>Also from App Software:</strong> If you are looking for a markdown and task management app as a standalone app, try <a href="https://www.etherpk.com">https://www.etherpk.com</a>
+</td>
+</tr>
+</table>
 
 (1 minute introduction video)
 
@@ -63,6 +71,12 @@ Some key benefits of managing notes in VS Code in addition to those that AS Note
 <img src="https://raw.githubusercontent.com/appsoftwareltd/as-notes/main/images/readme/wikilinks.png" alt="AS Notes backlinks wikilinks" style="max-height:200px; margin-top: 10px">
 
 See [Wikilinks documentation](https://docs.asnotes.io/wikilinks.html) for further information on wikilinks.
+
+### Search
+
+- **Search** view at the top of the AS Notes sidebar - type to filter every indexed page, alias and not-yet-created wikilink target, then Enter to open it
+- Matches page names and aliases, not page content (use VS Code's own Search for full text)
+- Not-yet-created targets are marked **New**; selecting one creates the file
 
 ### Task Management
 
@@ -221,7 +235,7 @@ These commands only appear when the cursor is on a task line (`- [ ]` or `- [x]`
 
 | Command | Action |
 |---|---|
-| **Task: Priority 1** | Inserts `#P1` at the start of the task text. Replaces any existing priority tag (`#P1`--`#P9`) on the line |
+| **Task: Priority 1** | Inserts `#P1` at the start of the task text. Replaces any existing priority tag (`#P1`--`#P3`) on the line |
 | **Task: Priority 2** | Inserts `#P2`, replacing any existing priority tag |
 | **Task: Priority 3** | Inserts `#P3`, replacing any existing priority tag |
 | **Task: Waiting** | Toggles `#W` at the start of the task text (inserts if absent, removes if present) |
@@ -257,7 +271,7 @@ AS Notes configures the built-in `markdown.copyFiles.destination` workspace sett
 
 | Setting | Default | Description |
 |---|---|---|
-| `as-notes.assetPath` | `assets/images` | Workspace-relative folder where dropped/pasted files are saved |
+| `as-notes.assetPath` | `assets` | Workspace-relative folder where dropped/pasted files are saved |
 
 The setting is applied automatically when AS Notes initialises or the value changes. The destination folder is created by VS Code on first use.
 
@@ -385,6 +399,10 @@ Pro users can store sensitive notes in encrypted files. Any file with the `.enc.
 - `AS Notes: Decrypt All Notes` - decrypt all encrypted `.enc.md` files
 - `AS Notes: Encrypt Current Note` - encrypt the active `.enc.md` file (reads unsaved editor content)
 - `AS Notes: Decrypt Current Note` - decrypt the active `.enc.md` file (reads from disk)
+
+### KeePass password safe (Pro)
+
+Pro users can open, edit and create standard **KeePass KDBX 4** (`.kdbx`) password safes from the **KeePass Password Safe** sidebar - the same files open in KeePassXC and other KeePass apps. Unlock with a master password (plus an optional key file), browse groups and entries, copy credentials and one-time codes with auto-clearing clipboard, and edit entries (fields, custom fields, tags, authenticator keys, attachments, icon, expiry and history) in a save-on-demand editor. New safes use Argon2id with a random per-file salt. See [KeePass Password Safe](https://docs.asnotes.io/keepass-password-safe.html) for details and security considerations.
 
 ### Outliner Mode
 
@@ -543,7 +561,7 @@ When the site-wide layout is `blog` (or `blogIndex: true` is set in the config),
 | Field | Type | Description |
 |---|---|---|
 | `public` | boolean | Include page in published output |
-| `title` | string | Page title (defaults to filename) |
+| `title` | string | Page title for `<title>` and nav (defaults to filename). Publish only - the extension's index, Search view and wikilink resolution never read it, and the URL always comes from the filename |
 | `description` | string | Meta description for SEO |
 | `date` | string | Publication date (`YYYY-MM-DD`) — used for blog sorting, RSS, and sitemap |
 | `author` | string | Post author — displayed in blog layout and RSS feed |
@@ -578,7 +596,7 @@ Unit tests use [vitest](https://vitest.dev/) and cover the wikilink parser, offs
 
 ### Publishing
 
-Releases are published to the VS Code Marketplace manually, then a GitHub Release is created automatically when a version tag is pushed.
+Releases are published to the VS Code Marketplace and to Open VSX manually, then a GitHub Release is created automatically when a version tag is pushed.
 
 **Step 1 - bump the version**
 
@@ -594,12 +612,21 @@ npx @vscode/vsce login appsoftwareltd   # enter PAT token if auth expired
 npx @vscode/vsce publish
 ```
 
-**Step 3 - tag and push**
+**Step 3 - publish to Open VSX**
+
+Publish the `.vsix` file that step 2 packaged, so both stores carry the same build. The access token comes from [open-vsx.org](https://open-vsx.org/user-settings/tokens) (Settings, Access Tokens).
+
+```bash
+read -rs OVSX_PAT && export OVSX_PAT    # paste the Open VSX access token
+npx ovsx publish as-notes-2.6.1.vsix    # change version
+```
+
+**Step 4 - tag and push**
 
 ```bash
 git add .
-git commit -m "Release v2.4.3"   # change version
-git tag v2.4.3                   # change version
+git commit -m "Release v2.6.1"   # change version
+git tag v2.6.1                   # change version
 git push origin main --tags
 ```
 
@@ -626,6 +653,18 @@ npm publish
 npx asnotes-publish --help
 ```
 
+## Agent Instructions
+
+An AS Notes workspace carries instructions for coding agents (Claude Code, Codex, Copilot and others), so an agent you point at your notes keeps their links, tasks and encrypted files intact. Each time a workspace loads, AS Notes checks three files and writes them where they differ:
+
+| File | What AS Notes writes |
+|---|---|
+| `AGENTS.md` at the AS Notes root | One short section between `<!-- BEGIN AS NOTES ... -->` and `<!-- END AS NOTES -->`. Text of your own above or below it is kept. |
+| `CLAUDE.md` beside it | A section holding `@AGENTS.md`, because Claude Code reads `CLAUDE.md`. Left out when you already import `AGENTS.md` there. |
+| `.asnotes/as-notes-format.md` | The detailed document the section points to: the [AS Notes Format](https://docs.asnotes.io/as-notes-format.html). |
+
+Set `as-notes.agentInstructions` to `false` to stop this, in the Workspace settings for one workspace or in the User settings for all of them. **AS Notes: Remove Agent Instructions** takes the sections and the document out and turns the setting off for the workspace.
+
 ## Agent Skills
 
 An [agent skill](https://skills.sh/) is available for AS Notes. Install it to give your AI assistant (GitHub Copilot, Claude, etc.) full knowledge of the extension — wikilink syntax, commands, settings, keyboard shortcuts, and more.
@@ -645,3 +684,14 @@ This software is provided "as is", without warranty of any kind, express or impl
 This extension is licensed under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0)](LICENSE).
 
 You are free to use, share, and adapt this extension for **non-commercial purposes** with attribution. Commercial use requires a separate commercial license. See [LICENSE](LICENSE) for full terms or contact us <https://www.appsoftware.com/contact>.
+
+## Translations
+
+This README is available in other languages. Translations are provided for convenience and may lag behind the English original.
+
+- [Español (Spanish)](README.es.md)
+- [Français (French)](README.fr.md)
+- [हिन्दी (Hindi)](README.hi.md)
+- [日本語 (Japanese)](README.ja.md)
+- [한국어 (Korean)](README.ko.md)
+- [简体中文 (Simplified Chinese)](README.zh-CN.md)

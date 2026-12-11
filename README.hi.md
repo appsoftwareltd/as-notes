@@ -17,7 +17,7 @@
 
 ## AS Notes क्या है?
 
-**AS Notes मार्कडाउन और `[[wikilink]]` संपादन क्षमताओं को नोट्स, दस्तावेज़, ब्लॉग और विकी के लिए सीधे [VS Code](https://code.visualstudio.com/) और संगत संपादकों (जैसे [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/)) में लाता है। AS Notes, Obsidian या Logseq जैसे PKMS ऐप्स का एक इन-एडिटर विकल्प है।**
+**AS Notes मार्कडाउन और `[[wikilink]]` संपादन क्षमताओं को नोट्स, दस्तावेज़, ब्लॉग और विकी के लिए सीधे [VS Code](https://code.visualstudio.com/) और संगत संपादकों (जैसे [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Devin Desktop](https://devin.ai/desktop)) में लाता है। AS Notes, Obsidian या Logseq जैसे PKMS ऐप्स का एक इन-एडिटर विकल्प है।**
 
 **विचारों को रिकॉर्ड करें, अवधारणाओं को जोड़ें, लिखें और केंद्रित रहें - अपने संपादक को छोड़े बिना।**
 

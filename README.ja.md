@@ -17,7 +17,7 @@
 
 ## AS Notes とは？
 
-**AS Notes は、ノート、ドキュメント、ブログ、Wiki のための Markdown と `[[wikilink]]` 編集機能を [VS Code](https://code.visualstudio.com/) および互換エディタ（[Antigravity](https://antigravity.google/)、[Cursor](https://cursor.com/)、[Windsurf](https://windsurf.com/) など）に直接統合します。AS Notes は、Obsidian や Logseq のような PKMS アプリのエディタ内代替となります。**
+**AS Notes は、ノート、ドキュメント、ブログ、Wiki のための Markdown と `[[wikilink]]` 編集機能を [VS Code](https://code.visualstudio.com/) および互換エディタ（[Antigravity](https://antigravity.google/)、[Cursor](https://cursor.com/)、[Devin Desktop](https://devin.ai/desktop) など）に直接統合します。AS Notes は、Obsidian や Logseq のような PKMS アプリのエディタ内代替となります。**
 
 **アイデアを記録し、概念をリンクし、執筆に集中 - エディタを離れることなく。**
 

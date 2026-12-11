@@ -6,7 +6,7 @@ order: 2
 
 ## What is AS Notes
 
-**AS Notes brings markdown editing with `[[wikilink]]` for notes, documentation, blogs and wikis directly into [VS Code](https://code.visualstudio.com/) and compatible editors (e.g. [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/)).**
+**AS Notes brings markdown editing with `[[wikilink]]` for notes, documentation, blogs and wikis directly into [VS Code](https://code.visualstudio.com/) and compatible editors (e.g. [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Devin Desktop](https://devin.ai/desktop), formerly Windsurf).**
 
 **With AS Notes, you can capture ideas, link concepts, write, and stay focused - without ever leaving your editor.**
 
@@ -39,7 +39,7 @@ Full documentation and features are available at [docs.asnotes.io](https://docs.
 
 ## AS Notes Works Where You Work, and With Your Existing Tools
 
-Many of us spend a lot of our day in VS Code and VS Code derived editors like Cursor, Antigravity or Windsurf. What I really wanted was the power of a PKMS (personal knowledge management system), with wikilinking and fast information capture, but with the flexibility to also write and maintain comprehensive, well formatted technical documentation, along with options for publishing, and I needed it to work where I spend most of my day - in the IDE.
+Many of us spend a lot of our day in VS Code and VS Code derived editors like Cursor, Antigravity or Devin Desktop. What I really wanted was the power of a PKMS (personal knowledge management system), with wikilinking and fast information capture, but with the flexibility to also write and maintain comprehensive, well formatted technical documentation, along with options for publishing, and I needed it to work where I spend most of my day - in the IDE.
 
 Further, I believe in version controlling everything - code, notes and documentation. I need to work with Git friendly tools and formats. VS Code is a text editor. Text is Git friendly, and VS Code has version control tooling built in.
 

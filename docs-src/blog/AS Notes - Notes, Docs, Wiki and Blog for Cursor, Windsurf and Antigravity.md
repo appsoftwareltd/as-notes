@@ -9,6 +9,8 @@ order: 5
 
 # AS Notes - Notes, Docs, Wiki and Blog for Cursor, Windsurf and Antigravity
 
+> **Update, December 2026:** Windsurf is now [Devin Desktop](https://devin.ai/desktop). It installs extensions from Open VSX as Windsurf did, so what this post says about Windsurf holds for it.
+
 **Your AI-first editor is already where you write code and talk to your AI agent. Your notes, docs, wiki, and blog should live there too.**
 
 Cursor, Windsurf, and Google's Antigravity editor are VS Code-compatible. That means every extension built for VS Code works in all three. AS Notes is one of them.
@@ -84,7 +86,7 @@ For sensitive notes, AS Notes Pro supports AES-256-GCM encryption stored in the 
 
 ## Getting started in Cursor, Windsurf, or Antigravity
 
-Because all three editors use the Open VSX extension registry (or the VS Code Marketplace directly), installation is the same as any other extension:
+Because all three editors install extensions from the Open VSX registry, installation is the same as any other extension:
 
 1. Open the Extensions panel (`Ctrl+Shift+X`)
 2. Search for **AS Notes**

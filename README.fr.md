@@ -17,7 +17,7 @@ Site web : [asnotes.io](https://www.asnotes.io) | Developpeur : [App Software Lt
 
 ## Qu'est-ce que AS Notes ?
 
-**AS Notes apporte l'edition markdown et les `[[wikilink]]` pour les notes, la documentation, les blogs et les wikis directement dans [VS Code](https://code.visualstudio.com/) et les editeurs compatibles (par exemple [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/)). AS Notes est une alternative in-editor aux applications PKMS comme Obsidian ou Logseq**
+**AS Notes apporte l'edition markdown et les `[[wikilink]]` pour les notes, la documentation, les blogs et les wikis directement dans [VS Code](https://code.visualstudio.com/) et les editeurs compatibles (par exemple [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Devin Desktop](https://devin.ai/desktop)). AS Notes est une alternative in-editor aux applications PKMS comme Obsidian ou Logseq**
 
 **Capturez des idees, liez des concepts, ecrivez et restez concentre, sans jamais quitter votre editeur.**
 

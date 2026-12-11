@@ -17,7 +17,7 @@
 
 ## 什么是 AS Notes？
 
-**AS Notes 将 Markdown 和 `[[wikilink]]` 编辑功能直接带入 [VS Code](https://code.visualstudio.com/) 及兼容编辑器（如 [Antigravity](https://antigravity.google/)、[Cursor](https://cursor.com/)、[Windsurf](https://windsurf.com/)），支持笔记、文档、博客和 Wiki。AS Notes 是 Obsidian 或 Logseq 等 PKMS 应用的编辑器内替代方案。**
+**AS Notes 将 Markdown 和 `[[wikilink]]` 编辑功能直接带入 [VS Code](https://code.visualstudio.com/) 及兼容编辑器（如 [Antigravity](https://antigravity.google/)、[Cursor](https://cursor.com/)、[Devin Desktop](https://devin.ai/desktop)），支持笔记、文档、博客和 Wiki。AS Notes 是 Obsidian 或 Logseq 等 PKMS 应用的编辑器内替代方案。**
 
 **随时捕捉灵感、建立概念链接、专注写作 - 无需离开你的编辑器。**
 

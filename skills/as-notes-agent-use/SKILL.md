@@ -5,7 +5,7 @@ description: "Use when working with the AS Notes VS Code extension - a Personal 
 
 # AS Notes - VS Code Extension
 
-AS Notes turns VS Code into a PKMS. Activates when `.asnotes/` exists at the workspace root.
+AS Notes turns VS Code into a PKMS. Activates when `.asnotes/` exists at the notes root: the workspace folder, or the subfolder named by `as-notes.rootDirectory`.
 
 - VS Code Marketplace: `appsoftwareltd.as-notes`
 - Docs: https://docs.asnotes.io
@@ -16,7 +16,7 @@ AS Notes turns VS Code into a PKMS. Activates when `.asnotes/` exists at the wor
 
 ## Source Code
 
-If you need more detail on the workings of AS Notes than you find included in this skill document, source is available at `~/src/as-notes`
+If you need more detail on the workings of AS Notes than you find included in this skill document, the source is at https://github.com/appsoftwareltd/as-notes
 
 ---
 
@@ -37,7 +37,7 @@ If you need more detail on the workings of AS Notes than you find included in th
 
 - Check whether `.asnotes/` exists before suggesting features that require an initialised workspace
 - Refer users to specific commands (e.g. **AS Notes: Rebuild Index**) rather than manual workarounds
-- For backlink/index issues, follow the [Troubleshooting Checklist](#troubleshooting-checklist) below
+- For backlink/index issues, follow the troubleshooting checklist in [references/settings-and-troubleshooting.md](references/settings-and-troubleshooting.md)
 - Quote exact setting names (`as-notes.*`) and keyboard shortcuts for the user's platform
 - See reference sections below for full feature details
 
@@ -212,7 +212,7 @@ Text of the entry.
 
 ## Workspace Initialisation
 
-Requires `.asnotes/` at workspace root. Without it: passive mode (no index, commands prompt to initialise).
+Requires `.asnotes/` at the notes root (the workspace folder, or `as-notes.rootDirectory` under it). Without it: passive mode (no index, commands prompt to initialise).
 
 **Initialise:** Command Palette → **AS Notes: Initialise Workspace**
 
@@ -320,6 +320,8 @@ All incoming wikilink references to the current file, displayed as context chain
 
 Creates or opens today's file. Filename: `YYYY-MM-DD.md` in `journals/` (or `as-notes.journalFolder`). Template: `Journal.md` in the templates folder (`templates/`, or `as-notes.templateFolder`), `# {{date}}` by default, with its placeholders filled in on creation. Folder and template auto-created on first use.
 
+**Calendar** view in the AS Notes sidebar (`Ctrl+Alt+C` / `Cmd+Alt+C`): pick a day to open its journal, or create it. **AS Notes: Open Journal for Date** asks for the date instead.
+
 ---
 
 ## Slash Commands
@@ -342,8 +344,10 @@ Type `/` in any markdown file. Filter by typing. Suppressed in code blocks, inli
 | **Table: Remove Column (Current)** | Remove column at cursor |
 | **Table: Remove Row(s) Above/Below** | Prompt for count, remove |
 | **Table: Remove Column(s) Right/Left** | Prompt for count, remove |
+| **Template** | Pick a template and insert it at the cursor |
+| **Card: Entry Date** | In a kanban card file: insert `## entry YYYY-MM-DD` |
 
-Table commands shown as **(Pro)** for free users.
+Table and Template commands shown as **(Pro)** for free users.
 
 ### Task commands *(on a task line only)*
 
@@ -395,6 +399,7 @@ Default lanes: **TODO**, **DOING**, **DONE** (TODO and DONE protected). Add/rena
 |---|---|
 | **AS Notes: Open Kanban Board** | Open editor panel |
 | **AS Notes: New Kanban Card** | Create card |
+| **AS Notes: Convert Task to Kanban Card** | Make a card from a task line |
 | **AS Notes: Select Kanban Board** | Pick board from list |
 | **AS Notes: Create Kanban Board** | New board |
 | **AS Notes: Rename Kanban Board** | Rename current board |
@@ -422,157 +427,61 @@ Default lanes: **TODO**, **DOING**, **DONE** (TODO and DONE protected). Add/rena
 
 ---
 
+## Templates *(Pro)*
+
+Any `.md` file under the templates folder (`templates/`, or `as-notes.templateFolder`), subfolders included, is a template. Insert one with the `/Template` slash command or **AS Notes: Insert Template**. `Journal.md` there is the daily journal's template.
+
+Placeholders, filled in on insert: `{{date}}` (`YYYY-MM-DD`), `{{time}}`, `{{datetime}}`, `{{filename}}`, `{{title}}`, `{{cursor}}` (where the cursor lands), and date patterns built from `YYYY YY MM DD HH mm ss`. `\{{` writes a literal `{{`. When editing a template, keep its placeholders as written.
+
+---
+
+## KeePass Password Safe *(Pro)*
+
+Opens, edits and creates standard KeePass KDBX 4 (`.kdbx`) safes from the **KeePass Password Safe** view in the AS Notes sidebar. The same file opens in KeePassXC and other KeePass apps. The safe is a file the person picks, anywhere on disk, unlocked with a master password and an optional key file.
+
+**Leave `.kdbx` files and key files alone:** they are binary and secret. Never read, print, copy or move one, and never ask for the master password.
+
+Commands, all under **AS Notes: KeePass Safe:** - Select Safe File, Create New Safe, Select Key File, Unlock, Lock, Add Entry, Add Group, Open Entry, Copy Username, Copy Password, Copy Authenticator Code, Filter Entries.
+
+| Setting | Default | Description |
+|---|---|---|
+| `as-notes.safe.autoLock` | `true` | Lock after a period without use |
+| `as-notes.safe.autoLockTimeoutSeconds` | `300` | Idle seconds before the lock. Min: `10` |
+| `as-notes.safe.autoSaveOnLock` | `true` | Save pending changes when the safe locks |
+| `as-notes.safe.clipboardClearSeconds` | `30` | Clear a copied username, password or code after this long. `0` never clears |
+| `as-notes.safe.allowOpenAttachments` | `true` | Allow opening an attachment, which writes a decrypted temporary copy to disk |
+
+---
+
+## Agent Instructions
+
+When a workspace loads, AS Notes writes three files for coding agents, unless `as-notes.agentInstructions` is `false`:
+
+- `AGENTS.md` at the notes root: one section between `<!-- BEGIN AS NOTES ... -->` and `<!-- END AS NOTES -->`. Text outside the section is the person's and is kept; a change inside it is replaced at the next load
+- `CLAUDE.md` beside it: a section holding `@AGENTS.md`, left out when the file already imports `AGENTS.md`
+- `.asnotes/as-notes-format.md`: the format in full, rewritten on each load
+
+**AS Notes: Remove Agent Instructions** takes them out and turns the setting off for the workspace.
+
+---
+
 ## Pro Licence
 
 Setting: `as-notes.licenceKey` (machine-scoped, not synced). Status bar shows **AS Notes (Pro)** when active. Contact: https://www.appsoftware.com/contact
 
 ---
 
-## Settings
+## Settings, Troubleshooting and Shortcuts
 
-| Setting | Default | Description |
-|---|---|---|
-| `as-notes.periodicScanInterval` | `300` | Background scan interval (seconds). `0` disables. Min: `30`. |
-| `as-notes.journalFolder` | `journals` | Journal folder, relative to workspace root. |
-| `as-notes.licenceKey` | *(empty)* | Pro licence key. Machine-scoped. |
-| `as-notes.assetPath` | `assets` | Folder for dropped/pasted files. |
-| `as-notes.enableLogging` | `false` | Diagnostic logging to `.asnotes/logs/`. Requires reload. Also: `AS_NOTES_DEBUG=1`. |
-| `as-notes.wikilinkColour` | *(empty)* | Hex wikilink colour (e.g. `#3794ff`). Empty = theme default. |
-| `as-notes.backlinkGroupByChain` | `false` | Backlinks: group by chain (`true`) or flat by page (`false`). |
-| `as-notes.backlinkWrapContext` | `false` | Backlinks: wrap context (`true`) or compact (`false`). |
-| `as-notes.outlinerMode` | `false` | Outliner Mode. Window-scoped. |
-| `as-notes.kanbanAssetSizeWarningMB` | `10` | Kanban attachment size warning (MB). `0` disables. |
-| `as-notes.agentInstructions` | `true` | Keep instructions for coding agents in the workspace: a managed section in `AGENTS.md`, an import of it in `CLAUDE.md`, and `.asnotes/as-notes-format.md`. Checked on every load. `false` stops it, for one workspace or all. |
-
----
-
-## Troubleshooting Checklist
-
-When a user reports a problem, work through these checks in order:
-
-1. **Is the workspace initialised?** Check for `.asnotes/` directory. If missing → **AS Notes: Initialise Workspace**
-2. **Is the file indexed?** If backlinks/tasks are missing for a specific file:
-   - Check `.asnotesignore` - is the file matched by an exclude pattern?
-   - Check VS Code `files.exclude` / `search.exclude` settings - AS Notes respects these
-   - Was the file changed outside VS Code? The index reads such changes when the workspace loads and then every `as-notes.periodicScanInterval` seconds (300 by default). A file open in an editor is indexed as it is typed in
-3. **Is the index stale?** Suggest **AS Notes: Rebuild Index** if features worked before but stopped
-4. **Is the extension in a bad state?** (e.g. WASM errors after crash) → **AS Notes: Clean Workspace**, then re-initialise
-5. **Pro feature without licence?** Check `as-notes.licenceKey` is set. Status bar should show **AS Notes (Pro)**
-6. **Performance issues?** Check if the workspace is under file sync tool management (OneDrive, Dropbox, Google Drive) - these can cause slowness. Recommend Git instead
-7. **Enable logging** for deeper diagnosis: set `as-notes.enableLogging` to `true` (requires reload), then check `.asnotes/logs/`
-
----
-
-## Keyboard Shortcuts
-
-| Action | Windows/Linux | macOS |
-|---|---|---|
-| Toggle todo | `Ctrl+Shift+Enter` | `Cmd+Shift+Enter` |
-| Backlinks panel | `Ctrl+Alt+B` | `Cmd+Alt+B` |
-| Daily journal | `Ctrl+Alt+J` | `Cmd+Alt+J` |
-| Tasks panel | `Ctrl+Alt+T` | `Cmd+Alt+T` |
+**Read [references/settings-and-troubleshooting.md](references/settings-and-troubleshooting.md) when the user asks what a setting does or how to change one, reports that something does not work (missing backlinks or tasks, a stale index, a Pro feature that is locked), or asks for a keyboard shortcut.** It has the settings table, the troubleshooting checklist and the shortcuts. Quote setting names (`as-notes.*`) exactly as that file gives them.
 
 ---
 
 ## Publishing to Static HTML
 
-For full documentation on static site publishing see https://docs.asnotes.io/publishing-a-static-site.html
+Notes can be published as a website with `npx @appsoftwareltd/asnotes-publish`. **Read [references/publishing.md](references/publishing.md) when the user publishes notes, sets up a site config, a layout, a theme or `nav.md`, or asks about a published page's address or assets.** What a writer of notes needs without it:
 
-The publish tool converts `.md` notes to a flat static HTML site. Installed via `npx asnotes-publish` or built from `publish/` in the repo.
-
-- `[[wikilinks]]` → relative `.html` links; filenames slugified to kebab-case - see [Note File Naming](#note-file-naming) for the silent collision this can cause
-- **Aliases are not resolved** - an `[[Alias]]` link becomes a placeholder page
-- Auto-generates `<nav>` sidebar (or use custom `nav.md`)
-- Creates placeholder pages for unresolved wikilink targets
-- Content in `<article class="markdown-body">` (docs layout) or `<article class="blog-post">` (blog layout)
-- Supports inline math (`$...$`), display math (`$$...$$`), and mermaid fenced code blocks
-- Task tags (`#P1`, `#W`, etc.) rendered as styled badge spans
-- Auto-generates TOC from h2/h3/h4 headings
-- Generates `sitemap.xml` and `feed.xml` (RSS for pages with `date:`)
-- **Wipes output directory before each run**
-
-### Config file
-
-JSON config at workspace root (e.g. `asnotes-publish.json`). For subdirectory input: `asnotes-publish.<dirname>.json`.
-
-```json
-{
-    "inputDir": "./docs",
-    "defaultPublic": true,
-    "defaultAssets": true,
-    "layout": "docs",
-    "layouts": "./layouts",
-    "includes": "./includes",
-    "theme": "default",
-    "themes": "./themes",
-    "baseUrl": "",
-    "retina": false,
-    "includeDrafts": false,
-    "stylesheets": [],
-    "exclude": [],
-    "outputDir": "./site"
-}
-```
-
-### CLI flags
-
-| Flag | Description |
-|---|---|
-| `--config <file>` | Load settings from JSON config file |
-| `--input <dir>` | Source `.md` directory |
-| `--output <dir>` | Output directory (wiped each run) |
-| `--default-public` | Publish all pages unless `public: false` |
-| `--default-assets` | Copy referenced assets unless `assets: false` |
-| `--layout <name>` | Layout: `docs` (default), `blog`, `minimal`, or custom |
-| `--layouts <path>` | Directory containing editable layout HTML templates |
-| `--includes <path>` | Directory for `header.html` and `footer.html` partials |
-| `--theme <name>` | Built-in CSS theme: `default` (light), `dark` |
-| `--themes <path>` | Directory containing custom theme CSS files |
-| `--retina` | Enable retina image sizing globally |
-| `--base-url <prefix>` | URL path prefix for links/assets (e.g. `/docs`) |
-| `--include-drafts` | Include pages with `draft: true` |
-| `--stylesheet <url\|file>` | Add stylesheet (repeatable). Local files auto-copied |
-| `--asset <file>` | Copy file to output (repeatable) |
-| `--exclude <dirname>` | Exclude directory from scanning (repeatable) |
-
-Default excluded directories: `templates`, `node_modules`, and every directory whose name starts with a dot. A `static` directory is handled apart: its markdown is published without `public: true`, and its other files are copied as they are.
-
-### Custom navigation (`nav.md`)
-
-Create `nav.md` at the input directory root to fully control sidebar navigation structure. Supports wikilinks, headings, lists, and `---` separators:
-
-```markdown
-## Getting Started
-
-- [[Introducing AgentKanban]]
-- [[Auth Flow]]
-
----
-
-## Reference
-
-- [[API Keys]]
-- [[External API]]
-```
-
-`nav.md` is not published as a standalone page. If absent, auto-generated nav is used with `nav-current` class highlighting.
-
-### Layouts
-
-Three built-in layouts: `docs` (sidebar + content), `blog` (nav + article with date), `minimal` (content only). Custom layouts go in the `--layouts` directory as `<name>.html` files.
-
-Template tokens: `{{title}}`, `{{header}}`, `{{nav}}`, `{{content}}`, `{{stylesheets}}`, `{{description}}`, `{{date}}`, `{{toc}}`, `{{footer}}`, `{{baseUrl}}`.
-
-### Header/Footer partials
-
-Create `header.html` and `footer.html` in the `--includes` directory. Supports `{{baseUrl}}` and `{{title}}` tokens.
-
-### Asset pipeline
-
-When enabled (per-page `assets: true` or `--default-assets`), local `<img src="...">` references are discovered, files copied to output, and paths rewritten. Supported retina formats: PNG, JPEG, GIF, WebP, BMP.
-
-### Retina images
-
-Three levels: per-image (`![alt {.retina}](img.png)`), per-page (`retina: true` front matter), or global (`--retina`). Sets `width` to half intrinsic dimensions.
-
-`index.md` → `index.html` (shown as "Home"). Pages without `index.md` auto-generate a page index.
+- A note is published when its front matter says `public: true`, or when the site is run with `--default-public`
+- The page's address comes from the file name: lower case, spaces and `_` as `-`, other characters dropped. `Garden Plan.md` becomes `garden-plan.html`
+- Aliases are not followed: link by file name in notes that are published
+- `nav.md` at the root is the navigation, and `index.md` is the home page

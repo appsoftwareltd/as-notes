@@ -17,7 +17,7 @@
 
 ## AS Notes란?
 
-**AS Notes는 마크다운과 `[[wikilink]]` 편집 기능을 [VS Code](https://code.visualstudio.com/) 및 호환 편집기(예: [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/))에 직접 통합하여 노트, 문서, 블로그, 위키를 작성할 수 있게 합니다. AS Notes는 Obsidian이나 Logseq 같은 PKMS 앱의 편집기 내 대안입니다**
+**AS Notes는 마크다운과 `[[wikilink]]` 편집 기능을 [VS Code](https://code.visualstudio.com/) 및 호환 편집기(예: [Antigravity](https://antigravity.google/), [Cursor](https://cursor.com/), [Devin Desktop](https://devin.ai/desktop))에 직접 통합하여 노트, 문서, 블로그, 위키를 작성할 수 있게 합니다. AS Notes는 Obsidian이나 Logseq 같은 PKMS 앱의 편집기 내 대안입니다**
 
 **아이디어를 기록하고, 개념을 연결하고, 글을 쓰며 집중하세요 - 편집기를 떠나지 않고.**
 
