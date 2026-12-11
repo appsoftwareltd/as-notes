@@ -41,6 +41,10 @@ jobs:
         working-directory: vs-code-extension
       - run: npm test
         working-directory: vs-code-extension
+      # The extension's build bundles the publisher from ../publish/src, whose imports
+      # (markdown-it, katex, as-notes-common) are found in publish/node_modules
+      - run: npm ci
+        working-directory: publish
       - run: npm run build
         working-directory: vs-code-extension
       # A first-time cost with a timeout of its own, so a slow download is not read as a hang
